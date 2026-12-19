@@ -11,22 +11,39 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../remote/relay/webrtc_peer.dart';
+import 'android_features.dart';
 import 'hosts_state.dart';
 
 @immutable
 class PairedComputer {
-  const PairedComputer({required this.id, required this.name, required this.key, this.addresses = const []});
+  const PairedComputer({
+    required this.id,
+    required this.name,
+    required this.key,
+    this.addresses = const [],
+    this.relay,
+  });
 
   static PairedComputer? fromJson(Object? json) {
     if (json is! Map) return null;
-    final name = json['name'], key = json['key'], addresses = json['addresses'];
+    final name = json['name'], key = json['key'], addresses = json['addresses'], rawRelay = json['relay'];
     if (name is! String || key is! String) return null;
+    String? relay;
+    if (rawRelay is String && rawRelay.trim().isNotEmpty) {
+      try {
+        relay = normalizeGatewayRelayUrl(rawRelay);
+      } on ArgumentError {
+        relay = null;
+      }
+    }
     try {
       return PairedComputer(
         id: gatewayKeyHash(key),
         name: name,
         key: key,
         addresses: [if (addresses is List) ...addresses.whereType<String>()],
+        relay: relay,
       );
     } on FormatException {
       return null;
@@ -43,12 +60,26 @@ class PairedComputer {
   /// `ip:port`, the one that worked last first.
   final List<String> addresses;
 
-  PairedComputer copyWith({String? name, List<String>? addresses}) =>
-      PairedComputer(id: id, name: name ?? this.name, key: key, addresses: addresses ?? this.addresses);
+  /// Optional canonical `http(s)://...` gateway relay URL for out-of-LAN fallback.
+  final String? relay;
 
-  GatewayTarget get target => GatewayTarget(key: key, addresses: addresses);
+  PairedComputer copyWith({String? name, List<String>? addresses, String? relay, bool clearRelay = false}) =>
+      PairedComputer(
+        id: id,
+        name: name ?? this.name,
+        key: key,
+        addresses: addresses ?? this.addresses,
+        relay: clearRelay ? null : relay ?? this.relay,
+      );
 
-  Map<String, Object?> toJson() => {'name': name, 'key': key, 'addresses': addresses};
+  GatewayTarget get target => GatewayTarget(key: key, addresses: addresses, relay: relay);
+
+  Map<String, Object?> toJson() => {
+    'name': name,
+    'key': key,
+    'addresses': addresses,
+    if (relay != null && relay!.isNotEmpty) 'relay': relay,
+  };
 }
 
 @immutable
@@ -83,15 +114,22 @@ typedef GatewayDialerFactory = GatewayDialer Function(
 );
 
 /// Builds the dialer; tests swap in one that reaches an in-process computer.
-final gatewayDialerFactoryProvider = Provider<GatewayDialerFactory>(
-  (ref) =>
-      (identity, device) => GatewayDialer(identity: identity, name: device.name, platform: device.platform),
-);
+final gatewayDialerFactoryProvider = Provider<GatewayDialerFactory>((ref) {
+  // flutter_webrtc has no HarmonyOS implementation: stay relay-only there.
+  final peerConnector = ref.watch(webRtcAvailableProvider) ? flutterPeerConnector : null;
+  return (identity, device) => GatewayDialer(
+    identity: identity,
+    name: device.name,
+    platform: device.platform,
+    peerConnector: peerConnector,
+  );
+});
 
 class ComputersController extends Notifier<ComputersState> {
   static const prefsKey = 'paired_computers';
   static const _privateKey = 'gateway.private';
   static const _publicKey = 'gateway.public';
+  static String relayTokenKey(String id) => 'gateway.relayToken.$id';
 
   Future<void>? _loadAttempt;
   Future<void> _writeQueue = Future.value();
@@ -159,27 +197,37 @@ class ComputersController extends Notifier<ComputersState> {
       ref.read(gatewayDialerFactoryProvider)(await identity(), ref.read(gatewayDeviceProvider));
 
   /// Pairs with the computer [link] came from and keeps it. Throws [GatewayException].
-  Future<PairedComputer> pair(GatewayPairLink link) async {
+  Future<PairedComputer> pair(GatewayPairLink link, {String? relayToken}) async {
     await ready;
+    final trimmedToken = relayToken?.trim();
+    final effectiveToken = trimmedToken != null && trimmedToken.isNotEmpty ? trimmedToken : null;
     final dialer = await _dialer();
     String? used;
     final session = await dialer.dial(
-      GatewayTarget(key: link.key, addresses: link.addresses),
+      GatewayTarget(key: link.key, addresses: link.addresses, relay: link.relay, relayToken: effectiveToken),
       pair: link.secret,
       onAddress: (address) => used = address,
     );
     final name = session.host.name.isNotEmpty ? session.host.name : link.name;
     await session.close();
     final id = gatewayKeyHash(link.key);
+    final previous = state.byId(id);
+    final secrets = ref.read(secretStoreProvider);
+    if (link.relay != null && effectiveToken != null) {
+      await secrets.write(relayTokenKey(id), effectiveToken);
+    } else if (link.relay == null || (previous?.relay != null && previous!.relay != link.relay)) {
+      await secrets.delete(relayTokenKey(id));
+    }
     final computer = PairedComputer(
       id: id,
-      name: name.isEmpty ? (used ?? id) : name,
+      name: name.isEmpty ? (used ?? link.relay ?? id) : name,
       key: link.key,
       addresses: [
         ?used,
         for (final each in link.addresses)
           if (each != used) each,
       ],
+      relay: link.relay,
     );
     await _mutate(
       (computers) => [
@@ -193,11 +241,23 @@ class ComputersController extends Notifier<ComputersState> {
 
   /// A session with [computer]; the address that worked goes first the next time.
   Future<GatewaySession> dial(PairedComputer computer) async {
+    final savedToken = computer.relay == null
+        ? null
+        : await ref.read(secretStoreProvider).read(relayTokenKey(computer.id));
+    final relayToken = savedToken != null && savedToken.isNotEmpty ? savedToken : null;
     String? used;
-    final session = await (await _dialer()).dial(computer.target, onAddress: (address) => used = address);
+    final session = await (await _dialer()).dial(
+      GatewayTarget(key: computer.key, addresses: computer.addresses, relay: computer.relay, relayToken: relayToken),
+      onAddress: (address) => used = address,
+    );
     if (used != null && ref.mounted) _seenAt(computer.id, used!).ignore();
     return session;
   }
+
+  /// Attempts an encrypted in-band WebRTC P2P upgrade for an active relay [session] with [computer].
+  /// Returns `null` when WebRTC is unavailable or negotiation fails, leaving [session] untouched.
+  Future<GatewaySession?> upgradeToP2p(PairedComputer computer, GatewaySession session) async =>
+      (await _dialer()).tryUpgradeToP2p(session, hostKey: computer.key);
 
   Future<void> _seenAt(String id, String address) => _mutate((computers) {
     final computer = computers.where((each) => each.id == id).firstOrNull;
@@ -207,6 +267,54 @@ class ComputersController extends Notifier<ComputersState> {
         if (each.id == id) each.copyWith(addresses: [address, ...each.addresses.where((a) => a != address)]) else each,
     ];
   });
+
+  Future<bool> hasRelayToken(String id) async {
+    final token = await ref.read(secretStoreProvider).read(relayTokenKey(id));
+    return token != null && token.isNotEmpty;
+  }
+
+  /// Updates a paired computer's self-hosted relay URL and/or auth token.
+  ///
+  /// Throws [ArgumentError] when a non-empty [relay] URL is invalid. Clearing
+  /// the relay or changing to another URL without a new [relayToken] deletes
+  /// any previously saved token so credentials are never sent to a different server.
+  Future<void> updateRelay(
+    String id, {
+    String? relay,
+    bool clearRelay = false,
+    String? relayToken,
+    bool clearToken = false,
+  }) async {
+    String? normalized;
+    if (!clearRelay && relay != null) {
+      final trimmed = relay.trim();
+      if (trimmed.isNotEmpty) normalized = normalizeGatewayRelayUrl(trimmed);
+    }
+    await ready;
+    final existing = state.byId(id);
+    if (existing == null) return;
+
+    final nextRelay = clearRelay ? null : (normalized ?? existing.relay);
+    final relayChanged = nextRelay != existing.relay;
+    final trimmedToken = relayToken?.trim();
+    final newToken = trimmedToken != null && trimmedToken.isNotEmpty ? trimmedToken : null;
+
+    final secrets = ref.read(secretStoreProvider);
+    if (clearRelay || nextRelay == null) {
+      await secrets.delete(relayTokenKey(id));
+    } else if (newToken != null) {
+      await secrets.write(relayTokenKey(id), newToken);
+    } else if (clearToken || relayChanged) {
+      await secrets.delete(relayTokenKey(id));
+    }
+
+    await _mutate(
+      (computers) => [
+        for (final each in computers)
+          if (each.id == id) each.copyWith(relay: nextRelay, clearRelay: clearRelay) else each,
+      ],
+    );
+  }
 
   Future<void> rename(String id, String name) async {
     final trimmed = name.trim();
@@ -221,6 +329,7 @@ class ComputersController extends Notifier<ComputersState> {
 
   Future<void> remove(String id) async {
     await _mutate((computers) => [...computers.where((each) => each.id != id)]);
+    await ref.read(secretStoreProvider).delete(relayTokenKey(id));
     unawaited(ref.read(activeHostProvider.notifier).forget((host) => host == HostRef.computer(id)));
   }
 }

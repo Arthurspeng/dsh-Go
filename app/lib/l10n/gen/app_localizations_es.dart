@@ -11441,7 +11441,7 @@ class L10nEs extends L10n {
       'Equipos con DSH Go para escritorio: escanea el código QR de vinculación que muestra. No requiere cuenta ni SSH.';
 
   @override
-  String get computerPairEntry => 'Vincular equipo por QR';
+  String get computerPairEntry => 'Escanear QR para conectar equipo';
 
   @override
   String get computerPairSubtitle =>
@@ -11481,6 +11481,54 @@ class L10nEs extends L10n {
 
   @override
   String get computerRename => 'Nombre';
+
+  @override
+  String get computerScanConnectSubtitle => 'Detecta automáticamente códigos QR de DSH Go de escritorio y DSH Remote';
+
+  @override
+  String computerErrRelayAuth(String name) {
+    return 'El relé rechazó el token de acceso para $name. Comprueba el token y vuelve a vincular.';
+  }
+
+  @override
+  String computerErrRelayBusy(String name) {
+    return 'El relé de $name está ocupado. Inténtalo de nuevo en unos momentos.';
+  }
+
+  @override
+  String get computerPairRelay => 'Relé';
+
+  @override
+  String get computerPairRelayTokenTitle => 'Se requiere token de acceso del relé';
+
+  @override
+  String get computerPairRelayTokenBody =>
+      'Este relé propio requiere un token de acceso. Introdúcelo para continuar; solo se guarda en el almacenamiento seguro de este dispositivo.';
+
+  @override
+  String get computerPairRelayTokenHint => 'Introduce el token de acceso del relé';
+
+  @override
+  String get computerPairRelayTokenSubmit => 'Continuar vinculación';
+
+  @override
+  String get computerPairErrRelayAuthInvalid => 'Token de acceso del relé no válido. Compruébalo e inténtalo de nuevo.';
+
+  @override
+  String get computerPairErrRelayBusy => 'El relé está ocupado en este momento. Inténtalo de nuevo en breve.';
+
+  @override
+  String get computerPairErrRelayUnreachable =>
+      'No se puede conectar con este equipo. Comprueba que esté en línea y que el relé esté disponible.';
+
+  @override
+  String get computerRelayUrlLabel => 'URL de relé propio (opcional)';
+
+  @override
+  String get computerRelayUrlHelp => 'Déjalo vacío para usar solo LAN — sin cuenta ni DSH Remote';
+
+  @override
+  String get computerRelayTokenLabel => 'Token de acceso del relé (opcional)';
 
   @override
   String get desktopChats => 'Chats';
@@ -11947,6 +11995,170 @@ class L10nEs extends L10n {
   String desktopUpdateReadyPill(String version) {
     return 'Actualización $version lista';
   }
+
+  @override
+  String get desktopCrossNetworkSection => 'Entre redes';
+
+  @override
+  String get desktopRelayTitle => 'Relé propio';
+
+  @override
+  String get desktopRelayNoLoginBadge => 'Sin cuenta';
+
+  @override
+  String get desktopRelayHint => 'Sin cuenta: introduce la URL de tu relé para conectar cifrado entre redes';
+
+  @override
+  String get desktopRelayDeployNote =>
+      'Despliegue independiente con Docker o Cloudflare Workers, sin depender de DSH Remote';
+
+  @override
+  String get desktopRelayStatusOff => 'Desactivado';
+
+  @override
+  String get desktopRelayStatusStandby => 'En espera';
+
+  @override
+  String get desktopRelayStatusConnecting => 'Conectando…';
+
+  @override
+  String get desktopRelayStatusConnected => 'Conectado';
+
+  @override
+  String get desktopRelayStatusError => 'Error';
+
+  @override
+  String get desktopRelayConfigure => 'Configurar';
+
+  @override
+  String get desktopRelayUrlLabel => 'URL del relé';
+
+  @override
+  String get desktopRelayUrlHint => 'https://relay.example.com';
+
+  @override
+  String get desktopRelayInvalidUrl =>
+      'Introduce una URL https:// válida (http:// solo se permite en redes locales o privadas)';
+
+  @override
+  String get desktopRelayTokenLabel => 'Token de acceso (opcional)';
+
+  @override
+  String get desktopRelayTokenHint => 'Solo si el relé requiere RELAY_TOKEN';
+
+  @override
+  String get desktopRelayTokenKeepHint => 'Configurado — deja vacío para mantenerlo';
+
+  @override
+  String get desktopRelayTokenConfigured => 'Token configurado';
+
+  @override
+  String get desktopRelayTokenClear => 'Borrar token';
+
+  @override
+  String get desktopRelayTokenWillClear => 'El token se borrará al guardar';
+
+  @override
+  String get desktopRelaySaveFailed => 'No se pudo guardar la configuración del relé. Inténtalo de nuevo.';
+
+  @override
+  String get desktopJoinRelayTokenBody =>
+      'El relé de este enlace requiere un token de acceso. Introdúcelo para continuar.';
+
+  @override
+  String get desktopJoinRelayAuthFailed => 'No se pudo unir; el relé rechazó el token de acceso';
+
+  @override
+  String get desktopRemoteAccountTitle => 'DSH Remote';
+
+  @override
+  String get desktopRemoteOptionalBadge => 'Opcional';
+
+  @override
+  String get desktopRemoteAccountHint =>
+      'Conecta varios equipos entre redes con una sola cuenta, o usa un servidor propio';
+
+  @override
+  String get desktopRemoteHostOnline => 'Host en línea';
+
+  @override
+  String get desktopRemoteHostOnlyBadge => 'Modo host vinculado';
+
+  @override
+  String get desktopRemoteHostOnlyHint =>
+      'Conectado por QR móvil; los teléfonos pueden acceder de forma remota. Inicia sesión con una cuenta para unirte a otros hosts.';
+
+  @override
+  String get desktopRemoteServerLabel => 'URL del servidor';
+
+  @override
+  String get desktopRemoteServerApply => 'Aplicar';
+
+  @override
+  String get desktopRemoteInvalidServer =>
+      'Introduce una URL https:// válida (http:// solo se permite en redes locales o privadas)';
+
+  @override
+  String get desktopRemoteOAuthWaiting => 'Completa el inicio de sesión en tu navegador…';
+
+  @override
+  String get desktopRemotePairStart => 'Vincular con QR del teléfono';
+
+  @override
+  String get desktopRemotePairQrHint => 'Escanea con DSH Go en tu teléfono e introduce el código de 8 dígitos';
+
+  @override
+  String desktopRemotePairClaimedBy(String name) {
+    return 'Escaneado por “$name”';
+  }
+
+  @override
+  String get desktopRemotePairCodeHint => 'Introduce el código de 8 dígitos';
+
+  @override
+  String get desktopRemotePairConfirm => 'Confirmar vinculación';
+
+  @override
+  String get desktopRemotePasswordLogin => 'Correo y contraseña';
+
+  @override
+  String get desktopRemote2faHint => 'Introduce el código de verificación en dos pasos';
+
+  @override
+  String get desktopRemote2faSubmit => 'Verificar e iniciar sesión';
+
+  @override
+  String get desktopRemoteSiblingHosts => 'Otros hosts en esta cuenta';
+
+  @override
+  String get desktopRemoteNoSiblingHosts => 'Aún no hay otros hosts — pulsa actualizar para comprobar';
+
+  @override
+  String get desktopRemoteJoinHive => 'Unir a Colmena';
+
+  @override
+  String get desktopRemoteDisconnectHive => 'Desconectar';
+
+  @override
+  String get desktopRemoteInHive => 'En Colmena';
+
+  @override
+  String get desktopRemoteActionFailed => 'No se pudo completar la acción. Inténtalo de nuevo.';
+
+  @override
+  String get desktopRemoteCollapse => 'Ocultar';
+
+  @override
+  String get desktopSshTitle => 'Hosts SSH';
+
+  @override
+  String get desktopSshHint => 'Conecta directo a tus servidores — sin relé y sin instalar DSH';
+
+  @override
+  String get desktopSshLeaveHive => 'Salir de Colmena';
+
+  @override
+  String get desktopSshHiveEnabled => 'Colmena activa';
 
   @override
   String get desktopWindowTrayHardwareRender => 'Restaurar renderizado por hardware y reiniciar';
@@ -24913,10 +25125,10 @@ class L10nEs extends L10n {
   String get remoteDshMode => 'Gestión de instancia';
 
   @override
-  String get remoteManaged => 'Gestionado';
+  String get remoteManaged => 'DSH gestionado';
 
   @override
-  String get remoteAttachOnly => 'Conectar';
+  String get remoteAttachOnly => 'DSH existente';
 
   @override
   String get remoteAgentsOnly => 'Agentes';
@@ -25811,7 +26023,8 @@ class L10nEs extends L10n {
   String get remoteSshHosts => 'Hosts SSH';
 
   @override
-  String get remoteSshRequirements => 'El host necesita SSH activo y DSH instalado';
+  String get remoteSshRequirements =>
+      'Solo requiere SSH activo en el host: admite Solo agente (sin DSH) o DSH completo';
 
   @override
   String get remoteAddSshHost => 'Añadir host SSH';
@@ -25909,7 +26122,7 @@ class L10nEs extends L10n {
   String get remoteRelaySignInTitle => 'Iniciar sesión en DSH Remote';
 
   @override
-  String get remoteRelaySignInHelp => 'Sin configurar la red; conexión cifrada de extremo a extremo.';
+  String get remoteRelaySignInHelp => 'Sincroniza varios equipos entre redes con una cuenta DSH Remote (opcional)';
 
   @override
   String get remoteBrowserSignIn => 'Iniciar sesión en el navegador';
@@ -26912,6 +27125,23 @@ class L10nEs extends L10n {
 
   @override
   String get execHostErrUnavailable => 'No se puede conectar con este equipo';
+
+  @override
+  String get remoteSshConnectionMode => 'Modo de conexión';
+
+  @override
+  String get remoteSshModeAgentHostHelp =>
+      'Sin instalar DSH: solo requiere Node 22+ en el host, gestiona agentes automáticamente y puede unirse a Colmena';
+
+  @override
+  String get remoteSshAgentHostFooter =>
+      'Solo requiere Node 22+ en el host; instala el host de agentes ligero al conectar por primera vez.';
+
+  @override
+  String get remoteSshJoinHive => 'Unirse a Colmena automáticamente';
+
+  @override
+  String get remoteSshJoinHiveHelp => 'Usa sus agentes directamente en Colmena sin cambiar de host';
 
   @override
   String get remotePairEntry => 'Emparejar equipo con QR';

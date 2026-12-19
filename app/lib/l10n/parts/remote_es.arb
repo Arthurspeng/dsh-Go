@@ -1,7 +1,7 @@
 {
   "remoteDshMode": "Gestión de instancia",
-  "remoteManaged": "Gestionado",
-  "remoteAttachOnly": "Conectar",
+  "remoteManaged": "DSH gestionado",
+  "remoteAttachOnly": "DSH existente",
   "remoteAgentsOnly": "Agentes",
   "remoteManagedHelp": "Inicia o reutiliza un DSH gestionado por la app; nunca reemplaza automáticamente una instancia activa que no se pueda reutilizar.",
   "remoteAttachOnlyHelp": "Solo reenvía a un puerto fijo en 127.0.0.1 remoto; nunca inicia, detiene ni reinicia DSH.",
@@ -253,7 +253,7 @@
   "remoteConsole": "Consola remota",
   "remoteHostsIntro": "Sigue usando en el teléfono el DSH de tu equipo o servidor",
   "remoteSshHosts": "Hosts SSH",
-  "remoteSshRequirements": "El host necesita SSH activo y DSH instalado",
+  "remoteSshRequirements": "Solo requiere SSH activo en el host: admite Solo agente (sin DSH) o DSH completo",
   "remoteAddSshHost": "Añadir host SSH",
   "remoteSshDirect": "Sin servidor de terceros",
   "remoteWebConsole": "Consola remota web",
@@ -282,7 +282,7 @@
   "remoteRelaySignOutTitle": "¿Cerrar sesión en DSH Remote?",
   "remoteRelaySignOutBody": "Quitará este teléfono de tu cuenta. El DSH y los chats en tus hosts no se ven afectados y puedes volver a iniciar sesión cuando quieras.",
   "remoteRelaySignInTitle": "Iniciar sesión en DSH Remote",
-  "remoteRelaySignInHelp": "Sin configurar la red; conexión cifrada de extremo a extremo.",
+  "remoteRelaySignInHelp": "Sincroniza varios equipos entre redes con una cuenta DSH Remote (opcional)",
   "remoteBrowserSignIn": "Iniciar sesión en el navegador",
   "remoteSignInWithProvider": "Continuar con {provider}",
   "remoteComingSoon": "Próximamente",
@@ -552,5 +552,10 @@
   "remotePrivateKeySavedKeep": "Clave privada guardada (déjala vacía para conservarla)",
   "remotePasswordSavedKeep": "Contraseña guardada (déjala vacía para conservarla)",
   "remotePassphraseSavedKeep": "Frase de paso guardada (déjala vacía para conservarla)",
-  "remoteAttachTokenSavedKeep": "Token de acceso guardado (déjalo vacío para conservarlo)"
+  "remoteAttachTokenSavedKeep": "Token de acceso guardado (déjalo vacío para conservarlo)",
+  "remoteSshConnectionMode": "Modo de conexión",
+  "remoteSshModeAgentHostHelp": "Sin instalar DSH: solo requiere Node 22+ en el host, gestiona agentes automáticamente y puede unirse a Colmena",
+  "remoteSshAgentHostFooter": "Solo requiere Node 22+ en el host; instala el host de agentes ligero al conectar por primera vez.",
+  "remoteSshJoinHive": "Unirse a Colmena automáticamente",
+  "remoteSshJoinHiveHelp": "Usa sus agentes directamente en Colmena sin cambiar de host"
 }

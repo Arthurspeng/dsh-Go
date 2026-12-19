@@ -470,8 +470,17 @@ void main() {
     addTearDown(() => server.close(force: true));
     final host = _StoppableHost(home, AgentHostPlace(port: server.port, token: 'test'));
     late HttpResponse watch;
+    HttpResponse? remoteWatch;
     var watchRequests = 0;
+    var remoteWatchRequests = 0;
     server.listen((request) async {
+      if (request.uri.path == '/dsh-go/v1/remote-account') {
+        remoteWatchRequests++;
+        final res = remoteWatch = request.response..bufferOutput = false;
+        res.write('data: {"signedIn":false,"status":"signed_out"}\n\n');
+        await res.flush();
+        return;
+      }
       watchRequests++;
       watch = request.response..bufferOutput = false;
       watch.write('data: {"id":"a","name":"desk"}\n\n');
@@ -491,13 +500,15 @@ void main() {
     await controller.stopForQuit();
     await controller.stopForQuit();
     await controller.retry();
-    // Simulate the stopping host dropping the SSE stream while retry delay is zero.
+    // Simulate the stopping host dropping both SSE streams while retry delay is zero.
     await watch.close();
+    await remoteWatch?.close();
     await Future<void>.delayed(const Duration(milliseconds: 50));
 
     expect(host.stops, 1);
     expect(host.ensures, 1);
     expect(watchRequests, 1);
+    expect(remoteWatchRequests, lessThanOrEqualTo(1));
     expect(controller.connection, isNull);
   });
 }

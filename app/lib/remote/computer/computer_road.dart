@@ -76,16 +76,30 @@ class LoopbackRoad implements ComputerRoad {
 /// A paired computer: a gateway session, and a local port for each service that ends in a stream
 /// of it. The ports outlive sessions, so what is built on them stays across a reconnect.
 class GatewayRoad implements ComputerRoad {
-  GatewayRoad(this._dial);
+  GatewayRoad(this._dial, {this.upgradeToP2p, this.onPath});
 
   final Future<GatewaySession> Function() _dial;
+
+  /// Optional in-band WebRTC P2P upgrade launched in the background after a relay session opens.
+  final Future<GatewaySession?> Function(GatewaySession relaySession)? upgradeToP2p;
+
+  /// Notified with the initial path (when known) and when an in-band upgrade promotes to `p2p`.
+  final void Function(GatewayPath path)? onPath;
+
   @override
   void Function(GatewayException reason)? onBroken;
 
   GatewaySession? _session;
+  GatewayPath? _path;
+  GatewaySession? _upgradingFrom;
+  Future<void>? _upgradeInFlight;
+  GatewayException? _deferredBreak;
   Completer<GatewaySession> _ready = Completer<GatewaySession>();
   LocalForwarder? _agents, _dsh;
   bool _closed = false;
+
+  /// Current transport path for the active gateway session, when known.
+  GatewayPath? get currentPath => _path;
 
   @override
   Future<AgentsAddress> connectAgents() async {
@@ -95,15 +109,22 @@ class GatewayRoad implements ComputerRoad {
       throw const GatewayException('closed');
     }
     _session = session;
+    _path = session.initialPath;
+    _upgradingFrom = null;
+    _upgradeInFlight = null;
+    _deferredBreak = null;
+    if (_path case final path?) onPath?.call(path);
     if (!_ready.isCompleted) _ready.complete(session);
-    unawaited(
-      session.done.then(
-        (_) => _ended(session, const GatewayException('closed')),
-        onError: (Object error) =>
-            _ended(session, error is GatewayException ? error : GatewayException('closed', '$error')),
-      ),
-    );
+    _watchSession(session);
     final forwarder = _agents ??= await LocalForwarder.bind(() => _open('agents'));
+    final canUpgrade =
+        upgradeToP2p != null &&
+        session.host.supportsP2p &&
+        session.initialPath != GatewayPath.lan &&
+        session.initialPath != GatewayPath.p2p;
+    if (canUpgrade) {
+      unawaited(_runUpgradeToP2p(session));
+    }
     return AgentsAddress(
       uri: Uri(scheme: 'http', host: '127.0.0.1', port: forwarder.port),
       token: session.host.token,
@@ -116,9 +137,77 @@ class GatewayRoad implements ComputerRoad {
     return Uri(scheme: 'http', host: '127.0.0.1', port: forwarder.port);
   }
 
+  void _watchSession(GatewaySession session) {
+    unawaited(
+      session.done.then(
+        (_) => _ended(session, const GatewayException('closed')),
+        onError: (Object error) =>
+            _ended(session, error is GatewayException ? error : GatewayException('closed', '$error')),
+      ),
+    );
+  }
+
+  Future<void> _runUpgradeToP2p(GatewaySession relaySession) {
+    final upgrade = upgradeToP2p;
+    if (upgrade == null) return Future<void>.value();
+    _upgradingFrom = relaySession;
+    _deferredBreak = null;
+    final run = _performUpgrade(relaySession, upgrade);
+    _upgradeInFlight = run;
+    return run;
+  }
+
+  Future<void> _performUpgrade(
+    GatewaySession relaySession,
+    Future<GatewaySession?> Function(GatewaySession relaySession) upgrade,
+  ) async {
+    GatewaySession? p2pSession;
+    try {
+      p2pSession = await upgrade(relaySession);
+    } on Object {
+      p2pSession = null;
+    }
+    final deferred = identical(_upgradingFrom, relaySession) ? _deferredBreak : null;
+    if (identical(_upgradingFrom, relaySession)) {
+      _upgradingFrom = null;
+      _upgradeInFlight = null;
+      _deferredBreak = null;
+    }
+    if (p2pSession != null && !_closed && identical(_session, relaySession) && !p2pSession.closed) {
+      _session = p2pSession;
+      _path = GatewayPath.p2p;
+      _watchSession(p2pSession);
+      onPath?.call(GatewayPath.p2p);
+      // Drop relay-backed forwarded sockets right after swapping so long-lived streams
+      // (mux / hive) reconnect over the same local port onto p2pSession immediately.
+      dropAgents();
+      dropDsh();
+      unawaited(relaySession.close().catchError((Object _) {}));
+      return;
+    }
+    if (p2pSession != null) {
+      unawaited(p2pSession.close().catchError((Object _) {}));
+    }
+    if (deferred != null) {
+      _finishEnded(relaySession, deferred);
+    }
+  }
+
   void _ended(GatewaySession session, GatewayException reason) {
     if (!identical(_session, session) || _closed) return;
+    // The host closes the old relay wire as soon as it adopts our new P2P session; hold the
+    // break until the in-flight upgrade resolves so handover never trips onBroken.
+    if (identical(_upgradingFrom, session) && _upgradeInFlight != null) {
+      _deferredBreak ??= reason;
+      return;
+    }
+    _finishEnded(session, reason);
+  }
+
+  void _finishEnded(GatewaySession session, GatewayException reason) {
+    if (!identical(_session, session) || _closed) return;
     _session = null;
+    _path = null;
     _ready = Completer<GatewaySession>();
     dropAgents();
     dropDsh();
@@ -143,6 +232,10 @@ class GatewayRoad implements ComputerRoad {
     _closed = true;
     final session = _session;
     _session = null;
+    _path = null;
+    _upgradingFrom = null;
+    _upgradeInFlight = null;
+    _deferredBreak = null;
     await session?.close();
     await _agents?.close();
     await _dsh?.close();

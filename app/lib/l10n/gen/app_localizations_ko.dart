@@ -10816,7 +10816,7 @@ class L10nKo extends L10n {
   String get computerSectionFooter => '데스크톱용 DSH Go가 설치된 컴퓨터는 표시되는 페어링 QR 코드를 스캔하면 돼요. 계정이나 SSH는 필요하지 않아요.';
 
   @override
-  String get computerPairEntry => 'QR 스캔으로 컴퓨터 페어링';
+  String get computerPairEntry => 'QR 스캔으로 컴퓨터 연결';
 
   @override
   String get computerPairSubtitle => '컴퓨터의 DSH Go에 표시된 QR 코드를 스캔하거나 페어링 링크를 붙여넣으세요';
@@ -10852,6 +10852,52 @@ class L10nKo extends L10n {
 
   @override
   String get computerRename => '이름';
+
+  @override
+  String get computerScanConnectSubtitle => '데스크톱 페어링 코드와 DSH Remote QR 코드를 자동으로 인식해요';
+
+  @override
+  String computerErrRelayAuth(String name) {
+    return '$name의 릴레이 액세스 토큰이 유효하지 않거나 누락되었어요. 토큰을 확인하고 다시 페어링해 주세요.';
+  }
+
+  @override
+  String computerErrRelayBusy(String name) {
+    return '$name의 릴레이가 혼잡해요. 잠시 후 다시 시도해 주세요.';
+  }
+
+  @override
+  String get computerPairRelay => '릴레이';
+
+  @override
+  String get computerPairRelayTokenTitle => '릴레이 액세스 토큰 필요';
+
+  @override
+  String get computerPairRelayTokenBody => '이 자체 호스팅 릴레이는 액세스 토큰이 필요해요. 페어링을 계속하려면 입력하세요. 토큰은 이 기기의 보안 저장소에만 저장돼요.';
+
+  @override
+  String get computerPairRelayTokenHint => '릴레이 액세스 토큰 입력';
+
+  @override
+  String get computerPairRelayTokenSubmit => '페어링 계속';
+
+  @override
+  String get computerPairErrRelayAuthInvalid => '릴레이 액세스 토큰이 올바르지 않아요. 확인 후 다시 시도해 주세요.';
+
+  @override
+  String get computerPairErrRelayBusy => '릴레이 연결 수가 한도에 도달했어요. 잠시 후 다시 시도해 주세요.';
+
+  @override
+  String get computerPairErrRelayUnreachable => '이 컴퓨터에 연결할 수 없어요. 온라인 상태이고 릴레이 서비스에 연결 가능한지 확인해 주세요.';
+
+  @override
+  String get computerRelayUrlLabel => '자체 릴레이 URL (선택)';
+
+  @override
+  String get computerRelayUrlHelp => '비워 두면 LAN만 사용해요 — 로그인 불필요, DSH Remote와 무관해요';
+
+  @override
+  String get computerRelayTokenLabel => '릴레이 액세스 토큰 (선택)';
 
   @override
   String get desktopChats => '채팅';
@@ -11289,6 +11335,164 @@ class L10nKo extends L10n {
   String desktopUpdateReadyPill(String version) {
     return '새 버전 $version 준비됨';
   }
+
+  @override
+  String get desktopCrossNetworkSection => '네트워크 간 연결';
+
+  @override
+  String get desktopRelayTitle => '자체 호스팅 릴레이';
+
+  @override
+  String get desktopRelayNoLoginBadge => '로그인 불필요';
+
+  @override
+  String get desktopRelayHint => '계정 없이 자체 릴레이 URL만 입력하면 다른 네트워크에서도 암호화 연결돼요';
+
+  @override
+  String get desktopRelayDeployNote => 'Docker 또는 Cloudflare Workers로 단독 배포할 수 있으며 DSH Remote에 의존하지 않아요';
+
+  @override
+  String get desktopRelayStatusOff => '꺼짐';
+
+  @override
+  String get desktopRelayStatusStandby => '대기 중';
+
+  @override
+  String get desktopRelayStatusConnecting => '연결 중…';
+
+  @override
+  String get desktopRelayStatusConnected => '연결됨';
+
+  @override
+  String get desktopRelayStatusError => '오류';
+
+  @override
+  String get desktopRelayConfigure => '설정';
+
+  @override
+  String get desktopRelayUrlLabel => '릴레이 URL';
+
+  @override
+  String get desktopRelayUrlHint => 'https://relay.example.com';
+
+  @override
+  String get desktopRelayInvalidUrl => '올바른 https:// 릴레이 URL을 입력하세요 (http://는 로컬/사설 네트워크에서만 허용)';
+
+  @override
+  String get desktopRelayTokenLabel => '액세스 토큰 (선택)';
+
+  @override
+  String get desktopRelayTokenHint => '릴레이에서 RELAY_TOKEN이 필요한 경우에만 입력';
+
+  @override
+  String get desktopRelayTokenKeepHint => '설정됨 — 비워 두면 유지됩니다';
+
+  @override
+  String get desktopRelayTokenConfigured => '토큰 설정됨';
+
+  @override
+  String get desktopRelayTokenClear => '토큰 지우기';
+
+  @override
+  String get desktopRelayTokenWillClear => '저장 시 설정된 토큰이 삭제됩니다';
+
+  @override
+  String get desktopRelaySaveFailed => '릴레이 설정을 저장하지 못했어요. 다시 시도해 주세요.';
+
+  @override
+  String get desktopJoinRelayTokenBody => '이 링크의 릴레이에는 액세스 토큰이 필요해요. 계속 참여하려면 입력하세요.';
+
+  @override
+  String get desktopJoinRelayAuthFailed => '릴레이 액세스 토큰이 거부되어 참여하지 못했어요';
+
+  @override
+  String get desktopRemoteAccountTitle => 'DSH Remote';
+
+  @override
+  String get desktopRemoteOptionalBadge => '선택';
+
+  @override
+  String get desktopRemoteAccountHint => '같은 계정으로 여러 컴퓨터에 다른 네트워크에서 연결하고 자체 서버도 지원해요';
+
+  @override
+  String get desktopRemoteHostOnline => '호스트 온라인';
+
+  @override
+  String get desktopRemoteHostOnlyBadge => '페어링 호스트 모드';
+
+  @override
+  String get desktopRemoteHostOnlyHint => '모바일 QR 페어링으로 온라인 상태예요. 다른 호스트 하이브에 참여하려면 계정으로 로그인하세요.';
+
+  @override
+  String get desktopRemoteServerLabel => '서버 URL';
+
+  @override
+  String get desktopRemoteServerApply => '적용';
+
+  @override
+  String get desktopRemoteInvalidServer => '올바른 https:// 서버 URL을 입력하세요 (http://는 로컬/사설 네트워크에서만 허용)';
+
+  @override
+  String get desktopRemoteOAuthWaiting => '브라우저에서 로그인을 완료해 주세요…';
+
+  @override
+  String get desktopRemotePairStart => '모바일 QR로 페어링';
+
+  @override
+  String get desktopRemotePairQrHint => '모바일 DSH Go로 스캔한 뒤 휴대폰에 표시된 8자리 코드를 입력하세요';
+
+  @override
+  String desktopRemotePairClaimedBy(String name) {
+    return '‘$name’에서 스캔함';
+  }
+
+  @override
+  String get desktopRemotePairCodeHint => '8자리 코드 입력';
+
+  @override
+  String get desktopRemotePairConfirm => '페어링 확인';
+
+  @override
+  String get desktopRemotePasswordLogin => '이메일 및 비밀번호';
+
+  @override
+  String get desktopRemote2faHint => '2단계 인증 코드를 입력하세요';
+
+  @override
+  String get desktopRemote2faSubmit => '인증 후 로그인';
+
+  @override
+  String get desktopRemoteSiblingHosts => '같은 계정의 다른 호스트';
+
+  @override
+  String get desktopRemoteNoSiblingHosts => '아직 다른 호스트가 없어요. 새로고침해서 확인하세요';
+
+  @override
+  String get desktopRemoteJoinHive => '하이브 합류';
+
+  @override
+  String get desktopRemoteDisconnectHive => '연결 해제';
+
+  @override
+  String get desktopRemoteInHive => '하이브 연결됨';
+
+  @override
+  String get desktopRemoteActionFailed => '작업을 완료하지 못했어요. 다시 시도해 주세요.';
+
+  @override
+  String get desktopRemoteCollapse => '접기';
+
+  @override
+  String get desktopSshTitle => 'SSH 호스트';
+
+  @override
+  String get desktopSshHint => '직접 서버에 연결해요 — 릴레이 없이, DSH를 설치하지 않아도 돼요';
+
+  @override
+  String get desktopSshLeaveHive => '하이브 제외';
+
+  @override
+  String get desktopSshHiveEnabled => '하이브 켜짐';
 
   @override
   String get desktopWindowTrayHardwareRender => '하드웨어 렌더링으로 복원 후 다시 시작';
@@ -23614,10 +23818,10 @@ class L10nKo extends L10n {
   String get remoteDshMode => '인스턴스 관리';
 
   @override
-  String get remoteManaged => '관리형 실행';
+  String get remoteManaged => '관리형 DSH';
 
   @override
-  String get remoteAttachOnly => '연결만';
+  String get remoteAttachOnly => '기존 DSH';
 
   @override
   String get remoteAgentsOnly => 'Agent 전용';
@@ -24475,7 +24679,7 @@ class L10nKo extends L10n {
   String get remoteSshHosts => 'SSH 호스트';
 
   @override
-  String get remoteSshRequirements => '호스트에 SSH가 켜져 있고 DSH가 설치되어 있어야 해요';
+  String get remoteSshRequirements => '호스트에 SSH만 켜져 있으면 돼요 — 에이전트 전용(DSH 불필요) 또는 전체 DSH 지원';
 
   @override
   String get remoteAddSshHost => 'SSH 호스트 추가';
@@ -24572,7 +24776,7 @@ class L10nKo extends L10n {
   String get remoteRelaySignInTitle => 'DSH Remote 로그인';
 
   @override
-  String get remoteRelaySignInHelp => '네트워크 설정이 필요 없으며 종단간 암호화로 연결돼요';
+  String get remoteRelaySignInHelp => 'DSH Remote 계정으로 여러 컴퓨터를 다른 네트워크에서 동기화해요 (선택)';
 
   @override
   String get remoteBrowserSignIn => '브라우저에서 로그인';
@@ -25470,6 +25674,21 @@ class L10nKo extends L10n {
 
   @override
   String get execHostErrUnavailable => '이 컴퓨터에 연결할 수 없어요';
+
+  @override
+  String get remoteSshConnectionMode => '연결 방식';
+
+  @override
+  String get remoteSshModeAgentHostHelp => 'DSH 설치 없이 호스트에 Node 22+만 있으면 에이전트를 자동 관리하고 하이브에도 합류해요';
+
+  @override
+  String get remoteSshAgentHostFooter => '호스트에 Node 22+만 있으면 첫 연결 시 경량 에이전트 호스트를 자동으로 배치해요.';
+
+  @override
+  String get remoteSshJoinHive => '하이브 자동 합류';
+
+  @override
+  String get remoteSshJoinHiveHelp => '호스트를 전환하지 않고도 하이브에서 이 호스트의 에이전트를 바로 호출할 수 있어요';
 
   @override
   String get remotePairEntry => 'QR 코드로 컴퓨터 페어링';

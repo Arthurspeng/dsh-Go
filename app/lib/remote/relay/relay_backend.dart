@@ -54,6 +54,7 @@ class RelayHost {
     required this.online,
     this.platform,
     this.harnessVersion,
+    this.identityKey,
     this.fingerprint,
     this.trust = RelayTrust.pinned,
   });
@@ -67,6 +68,9 @@ class RelayHost {
   /// e.g. `darwin`, `linux`, `windows`.
   final String? platform;
   final String? harnessVersion;
+
+  /// Base64url 32-byte X25519 Noise static public key from the Server descriptor.
+  final String? identityKey;
 
   /// `ABCD EF01 2345` of the Host's identity key, to compare with the Host.
   final String? fingerprint;
@@ -167,6 +171,12 @@ abstract class RelayBackend {
 abstract interface class RelayNetworkBackend {
   RemoteNetworkStatus? networkOf(DshClient client);
   Future<RemoteNetworkStatus?> inspectNetwork(DshClient client);
+}
+
+/// Optional per-host teardown for multi-host backends: closing one [RelayHostLink]
+/// cancels or closes only [hostId] without tearing down sibling host tunnels.
+abstract interface class RelayMultiHostBackend {
+  Future<void> disconnectHost(String hostId, {DshClient? client});
 }
 
 /// The relay turned off: nothing to sign in to or connect to.
@@ -466,9 +476,14 @@ class RelayHostLink implements HostLink, NetworkInspectableHostLink {
     _closed = true;
     _delay.cancel();
     await _kickSub?.cancel();
+    final hadAttempt = _attempt > 0 || _client != null || _opening != null;
     final client = _client;
     _client = null;
-    if (client != null) await client.close().catchError((_) {});
+    if (hadAttempt && backend is RelayMultiHostBackend) {
+      await (backend as RelayMultiHostBackend).disconnectHost(hostId, client: client).catchError((_) {});
+    } else if (client != null) {
+      await client.close().catchError((_) {});
+    }
     await _statuses.close();
     await _clients.close();
   }

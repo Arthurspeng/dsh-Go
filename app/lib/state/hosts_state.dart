@@ -282,6 +282,15 @@ class HostsController extends Notifier<HostsState> {
     if (host == null) return;
     await _saveLoaded(host.copyWith(hostKeyType: () => null, hostKeyFingerprint: () => null));
   }
+
+  /// Updates concurrent Hive membership in place without touching secrets or host key.
+  Future<bool> setSshJoinHive(String id, bool joinHive) async {
+    if (!await _waitForSnapshot()) return false;
+    final host = state.sshById(id);
+    if (host == null) return false;
+    if (host.joinHive == joinHive) return true;
+    return _saveLoaded(host.copyWith(joinHive: joinHive));
+  }
 }
 
 final hostsProvider = NotifierProvider<HostsController, HostsState>(HostsController.new);

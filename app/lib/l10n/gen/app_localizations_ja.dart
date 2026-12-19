@@ -10790,7 +10790,7 @@ class L10nJa extends L10n {
   String get computerSectionFooter => 'デスクトップ版DSH Goが入ったパソコンは、表示されるペアリング用QRコードをスキャンするだけで接続できます。アカウントもSSHも不要です。';
 
   @override
-  String get computerPairEntry => 'QRコードでパソコンをペアリング';
+  String get computerPairEntry => 'QRコードでパソコンに接続';
 
   @override
   String get computerPairSubtitle => 'パソコンのDSH Goに表示されるQRコードをスキャンするか、ペアリングリンクを貼り付けてください';
@@ -10826,6 +10826,52 @@ class L10nJa extends L10n {
 
   @override
   String get computerRename => '名前';
+
+  @override
+  String get computerScanConnectSubtitle => 'デスクトップ版ペアリングコードと DSH Remote の QR コードを自動判別します';
+
+  @override
+  String computerErrRelayAuth(String name) {
+    return '$name のリレーアクセストークンが無効か未設定です。トークンを確認して再ペアリングしてください。';
+  }
+
+  @override
+  String computerErrRelayBusy(String name) {
+    return '$name のリレーが混雑しています。しばらくしてから再試行してください。';
+  }
+
+  @override
+  String get computerPairRelay => 'リレー';
+
+  @override
+  String get computerPairRelayTokenTitle => 'リレーアクセストークンが必要です';
+
+  @override
+  String get computerPairRelayTokenBody => 'このセルフホストリレーにはアクセストークンが必要です。入力してペアリングを続けてください。トークンはこの端末の安全なストレージにのみ保存されます。';
+
+  @override
+  String get computerPairRelayTokenHint => 'リレーアクセストークンを入力';
+
+  @override
+  String get computerPairRelayTokenSubmit => 'ペアリングを続ける';
+
+  @override
+  String get computerPairErrRelayAuthInvalid => 'リレーアクセストークンが無効です。確認して再試行してください。';
+
+  @override
+  String get computerPairErrRelayBusy => 'リレーの接続数が上限に達しています。しばらくしてからお試しください。';
+
+  @override
+  String get computerPairErrRelayUnreachable => 'このパソコンに接続できません。オンラインでリレーサービスが利用可能か確認してください。';
+
+  @override
+  String get computerRelayUrlLabel => 'セルフホストリレーURL（任意）';
+
+  @override
+  String get computerRelayUrlHelp => '空欄時はLANのみ。ログイン不要、DSH Remote に依存しません';
+
+  @override
+  String get computerRelayTokenLabel => 'リレーアクセストークン（任意）';
 
   @override
   String get desktopChats => 'チャット';
@@ -11263,6 +11309,164 @@ class L10nJa extends L10n {
   String desktopUpdateReadyPill(String version) {
     return '新版 $version の準備完了';
   }
+
+  @override
+  String get desktopCrossNetworkSection => 'ネットワーク越しの接続';
+
+  @override
+  String get desktopRelayTitle => 'セルフホストリレー';
+
+  @override
+  String get desktopRelayNoLoginBadge => 'ログイン不要';
+
+  @override
+  String get desktopRelayHint => 'アカウント不要。自分のリレーURLを入力するだけで別ネットワークから暗号化接続できます';
+
+  @override
+  String get desktopRelayDeployNote => 'Docker または Cloudflare Workers で単独デプロイ可能（DSH Remote 不要）';
+
+  @override
+  String get desktopRelayStatusOff => 'オフ';
+
+  @override
+  String get desktopRelayStatusStandby => '待機中';
+
+  @override
+  String get desktopRelayStatusConnecting => '接続中…';
+
+  @override
+  String get desktopRelayStatusConnected => '接続済み';
+
+  @override
+  String get desktopRelayStatusError => 'エラー';
+
+  @override
+  String get desktopRelayConfigure => '設定';
+
+  @override
+  String get desktopRelayUrlLabel => 'リレーURL';
+
+  @override
+  String get desktopRelayUrlHint => 'https://relay.example.com';
+
+  @override
+  String get desktopRelayInvalidUrl => '有効な https:// リレーURLを入力してください（http:// はローカル/プライベートのみ許可）';
+
+  @override
+  String get desktopRelayTokenLabel => 'アクセストークン（任意）';
+
+  @override
+  String get desktopRelayTokenHint => 'リレーで RELAY_TOKEN が有効な場合のみ入力';
+
+  @override
+  String get desktopRelayTokenKeepHint => '設定済み（空欄で変更なし）';
+
+  @override
+  String get desktopRelayTokenConfigured => 'トークン設定済み';
+
+  @override
+  String get desktopRelayTokenClear => 'トークンを消去';
+
+  @override
+  String get desktopRelayTokenWillClear => '保存時にトークンが消去されます';
+
+  @override
+  String get desktopRelaySaveFailed => 'リレー設定を保存できませんでした。もう一度お試しください。';
+
+  @override
+  String get desktopJoinRelayTokenBody => 'このリンクのリレーにはアクセストークンが必要です。入力して参加を続けてください。';
+
+  @override
+  String get desktopJoinRelayAuthFailed => 'リレーアクセストークンが無効なため参加できませんでした';
+
+  @override
+  String get desktopRemoteAccountTitle => 'DSH Remote';
+
+  @override
+  String get desktopRemoteOptionalBadge => '任意';
+
+  @override
+  String get desktopRemoteAccountHint => '同じアカウントで複数パソコンへ別ネットワークから接続。セルフホストにも対応';
+
+  @override
+  String get desktopRemoteHostOnline => 'ホストオンライン';
+
+  @override
+  String get desktopRemoteHostOnlyBadge => 'ペアリングホストモード';
+
+  @override
+  String get desktopRemoteHostOnlyHint => 'スマホQRペアリングでオンライン中です。他のホストのハイブに参加するにはアカウントでログインしてください。';
+
+  @override
+  String get desktopRemoteServerLabel => 'サーバーURL';
+
+  @override
+  String get desktopRemoteServerApply => '適用';
+
+  @override
+  String get desktopRemoteInvalidServer => '有効な https:// サーバーURLを入力してください（http:// はローカル/プライベートのみ許可）';
+
+  @override
+  String get desktopRemoteOAuthWaiting => 'ブラウザでログインを完了してください…';
+
+  @override
+  String get desktopRemotePairStart => 'スマホQRでペアリング';
+
+  @override
+  String get desktopRemotePairQrHint => 'スマホ版 DSH Go でスキャンし、表示された8桁の確認コードを入力してください';
+
+  @override
+  String desktopRemotePairClaimedBy(String name) {
+    return '「$name」がスキャンしました';
+  }
+
+  @override
+  String get desktopRemotePairCodeHint => '8桁の確認コードを入力';
+
+  @override
+  String get desktopRemotePairConfirm => 'バインドを確認';
+
+  @override
+  String get desktopRemotePasswordLogin => 'メールとパスワード';
+
+  @override
+  String get desktopRemote2faHint => '2段階認証コードを入力してください';
+
+  @override
+  String get desktopRemote2faSubmit => '確認してログイン';
+
+  @override
+  String get desktopRemoteSiblingHosts => '同じアカウントの他のホスト';
+
+  @override
+  String get desktopRemoteNoSiblingHosts => '他のホストはまだありません。更新して確認してください';
+
+  @override
+  String get desktopRemoteJoinHive => 'ハイブに参加';
+
+  @override
+  String get desktopRemoteDisconnectHive => '切断';
+
+  @override
+  String get desktopRemoteInHive => 'ハイブ参加中';
+
+  @override
+  String get desktopRemoteActionFailed => '操作を完了できませんでした。もう一度お試しください。';
+
+  @override
+  String get desktopRemoteCollapse => '閉じる';
+
+  @override
+  String get desktopSshTitle => 'SSH ホスト';
+
+  @override
+  String get desktopSshHint => '自分のサーバーへ直接接続。リレー不要、DSH なしでも使えます';
+
+  @override
+  String get desktopSshLeaveHive => 'ハイブから外す';
+
+  @override
+  String get desktopSshHiveEnabled => 'ハイブ有効';
 
   @override
   String get desktopWindowTrayHardwareRender => 'ハードウェア描画に戻して再起動';
@@ -23573,10 +23777,10 @@ class L10nJa extends L10n {
   String get remoteDshMode => 'インスタンス管理';
 
   @override
-  String get remoteManaged => 'マネージド起動';
+  String get remoteManaged => 'マネージド DSH';
 
   @override
-  String get remoteAttachOnly => '接続のみ';
+  String get remoteAttachOnly => '既存 DSH';
 
   @override
   String get remoteAgentsOnly => 'Agent のみ';
@@ -24428,7 +24632,7 @@ class L10nJa extends L10n {
   String get remoteSshHosts => 'SSH ホスト';
 
   @override
-  String get remoteSshRequirements => '対象ホストで SSH が有効で、DSH がインストールされている必要があります';
+  String get remoteSshRequirements => 'ホストで SSH が有効なら利用可能。エージェントのみ（DSH 不要）またはフル DSH に対応';
 
   @override
   String get remoteAddSshHost => 'SSH ホストを追加';
@@ -24525,7 +24729,7 @@ class L10nJa extends L10n {
   String get remoteRelaySignInTitle => 'DSH Remote にログイン';
 
   @override
-  String get remoteRelaySignInHelp => 'ネットワーク設定不要、エンドツーエンド暗号化接続';
+  String get remoteRelaySignInHelp => 'DSH Remote アカウントで複数パソコンをネットワーク越しに同期（任意）';
 
   @override
   String get remoteBrowserSignIn => 'ブラウザでログイン';
@@ -25424,6 +25628,21 @@ class L10nJa extends L10n {
 
   @override
   String get execHostErrUnavailable => 'このパソコンに接続できません';
+
+  @override
+  String get remoteSshConnectionMode => '接続モード';
+
+  @override
+  String get remoteSshModeAgentHostHelp => 'DSH のインストール不要。ホストに Node 22+ があればエージェントを自動管理し、ハイブにも参加できます';
+
+  @override
+  String get remoteSshAgentHostFooter => 'ホストに Node 22+ があれば、初回接続時に軽量なエージェントホストを自動配置します。';
+
+  @override
+  String get remoteSshJoinHive => 'ハイブに自動参加';
+
+  @override
+  String get remoteSshJoinHiveHelp => 'ホストを切り替えずにハイブからこのホストのエージェントを直接呼び出せます';
 
   @override
   String get remotePairEntry => 'QR コードでパソコンをペアリング';
