@@ -32,12 +32,12 @@ function send(res, status, body) {
   res.end(bytes);
 }
 
-async function readJson(req) {
+async function readJson(req, maxBytes = 4096) {
   const chunks = [];
   let bytes = 0;
   for await (const chunk of req) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    if ((bytes += buffer.length) > 16384) return {};
+    if ((bytes += buffer.length) > maxBytes) return {};
     chunks.push(buffer);
   }
   try { return Object(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { return {}; }
@@ -102,7 +102,7 @@ export async function startAgentHost({ host = '127.0.0.1', port = 0, dataRoot = 
     }
     if (url.pathname === SERVICE_PATH) return service(req, res, url);
     if (url.pathname === GATEWAY_PATH) return gateway.handle(req, res, url, { send, readJson, error });
-    if (url.pathname === REMOTE_ACCOUNT_PATH) return remote.handle(req, res, url, { send, readJson, error });
+    if (url.pathname === REMOTE_ACCOUNT_PATH) return remote.handle(req, res, url, { send, readJson: r => readJson(r, 16384), error });
     if (url.pathname === DSH_PATH) return dshRoute(req, res);
     if (!await routes.handle(req, res, url.pathname, url)) error(res, 404, 'not-found', 'no such route');
   }

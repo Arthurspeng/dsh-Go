@@ -25,7 +25,18 @@ import { controlSocketUrl, RemoteApiError } from './server-api.js';
 
 const REMOTE_DATA_CHANNEL_LABEL = 'dsh';
 const MAX_STREAMS_PER_CONN = 32;
-const TERMINAL_HOST_AUTH_CODES = new Set(['DEVICE_REVOKED', 'AUTH_REQUIRED', 'ACCOUNT_AUTH_REQUIRED']);
+const TERMINAL_HOST_CLOSE_CODES = new Set([
+  'DEVICE_REVOKED', 'AUTH_REQUIRED', 'ACCOUNT_AUTH_REQUIRED',
+  'CONNECTION_REPLACED', 'UNSUPPORTED_VERSION', 'CAPABILITY_NOT_SUPPORTED',
+  'DEVICE_OWNERSHIP_REQUIRED', 'FORBIDDEN', 'PERMISSION_DENIED',
+]);
+const ENDPOINT_SEGMENT_RE = /^[A-Za-z0-9_$.-]+$/;
+
+function isValidRemoteEndpoint(endpoint) {
+  if (typeof endpoint !== 'string' || !endpoint) return false;
+  const segments = endpoint.split('/');
+  return segments.length > 0 && segments.every(s => s.length > 0 && s !== '.' && s !== '..' && ENDPOINT_SEGMENT_RE.test(s));
+}
 
 /** Feeds a neighbouring computer may read over Hive (matches gateway.js). */
 export function allowedFeed(name) {
@@ -233,7 +244,7 @@ export class HostTunnel extends EventEmitter {
     } catch (err) {
       if (this.#stopped) return;
       const code = err?.code || 'AUTH_REQUIRED';
-      if (TERMINAL_HOST_AUTH_CODES.has(code) || err?.retryable === false) {
+      if (TERMINAL_HOST_CLOSE_CODES.has(code) || err?.retryable === false) {
         this.#stopped = true;
         this.#setStatus('error', code);
         this.emit('terminal', { code, message: err?.message || code });
@@ -375,7 +386,7 @@ export class HostTunnel extends EventEmitter {
           : classifyControlClose(event.code, reason).replaced ? 'CONNECTION_REPLACED'
           : 'CONNECTION_FAILED');
 
-      if (TERMINAL_HOST_AUTH_CODES.has(code)) {
+      if (TERMINAL_HOST_CLOSE_CODES.has(code)) {
         this.#stopped = true;
         this.#setStatus('error', code);
         this.emit('terminal', { code, message: code });
@@ -464,7 +475,7 @@ export class HostTunnel extends EventEmitter {
           this.#closeConnection(p.connectionId, 'peer-disconnected');
           return;
         }
-        if (TERMINAL_HOST_AUTH_CODES.has(p.code)) {
+        if (TERMINAL_HOST_CLOSE_CODES.has(p.code)) {
           this.#stopped = true;
           safeCloseWs(this.#ws, 1000);
           this.#setStatus('error', p.code);
@@ -986,8 +997,8 @@ export class HostTunnel extends EventEmitter {
 
     if (method === 'harness.remote.call') {
       const endpoint = params?.endpoint;
-      if (typeof endpoint !== 'string' || !endpoint) {
-        await reject('INVALID_MESSAGE', 'endpoint is required');
+      if (!isValidRemoteEndpoint(endpoint)) {
+        await reject('INVALID_MESSAGE', 'invalid endpoint');
         return;
       }
       const args = params?.payload?.args ?? params?.args ?? {};
@@ -999,8 +1010,8 @@ export class HostTunnel extends EventEmitter {
     if (method === 'harness.remote.stream.open') {
       const streamId = params?.streamId;
       const endpoint = params?.endpoint;
-      if (typeof streamId !== 'string' || !streamId || typeof endpoint !== 'string' || !endpoint) {
-        await reject('INVALID_MESSAGE', 'streamId and endpoint are required');
+      if (typeof streamId !== 'string' || !streamId || !isValidRemoteEndpoint(endpoint)) {
+        await reject('INVALID_MESSAGE', 'streamId and valid endpoint are required');
         return;
       }
       if (conn.streams.size >= MAX_STREAMS_PER_CONN) {
@@ -1097,12 +1108,21 @@ export class HostTunnel extends EventEmitter {
   async #proxyLocalDshCall(ep, endpoint, args) {
     const rpcId = uuidV7();
     const envelope = { type: 'client-request', rpcId, method: endpoint, payload: { args } };
-    let cookie = await this.#getDshCookie(ep);
-    let res = await postLocalDsh(ep.port, cookie, endpoint, envelope);
-    if (res.status === 401) {
-      this.#dshCookie = null;
-      cookie = await this.#getDshCookie(ep);
+    let res;
+    try {
+      let cookie = await this.#getDshCookie(ep);
       res = await postLocalDsh(ep.port, cookie, endpoint, envelope);
+      if (res.status === 401) {
+        this.#dshCookie = null;
+        cookie = await this.#getDshCookie(ep);
+        res = await postLocalDsh(ep.port, cookie, endpoint, envelope);
+      }
+    } catch (err) {
+      this.#dshCookie = null;
+      return {
+        ok: false,
+        error: { code: 'DSH_PROXY_ERROR', message: err?.message || 'Local DSH request failed', details: {} },
+      };
     }
     if (res.status !== 200) {
       return {
@@ -1221,10 +1241,12 @@ export class HostTunnel extends EventEmitter {
     try {
       ws = new WebSocket(`ws://127.0.0.1:${ep.port}/api/remote.mux`, { headers: { cookie } });
     } catch (err) {
+      if (this.#dshCookie?.cookie === cookie) this.#dshCookie = null;
       entry.close();
       await reject('DSH_PROXY_ERROR', err?.message || 'Failed to open local DSH stream');
       return;
     }
+    let opened = false;
     const prevClose = entry.close;
     entry.close = () => {
       prevClose?.();
@@ -1237,6 +1259,7 @@ export class HostTunnel extends EventEmitter {
     await respond({ opened: true, streamId });
 
     ws.addEventListener('open', () => {
+      opened = true;
       if (conn.closed || entry.abort.signal.aborted) return safeCloseWs(ws, 1000);
       ws.send(JSON.stringify({ type: 'open', streamId, endpoint, payload: { args } }));
     });
@@ -1250,9 +1273,13 @@ export class HostTunnel extends EventEmitter {
       else if (frame.type === 'error') { void emitClosed('failed', frame.error ?? { code: 'internal', message: 'DSH stream failed', details: {} }); safeCloseWs(ws, 1000); }
     });
     ws.addEventListener('close', () => {
+      if (!opened && !conn.closed && !entry.abort.signal.aborted && this.#dshCookie?.cookie === cookie) {
+        this.#dshCookie = null;
+      }
       if (conn.streams.has(streamId)) void emitClosed('completed');
     });
     ws.addEventListener('error', () => {
+      if (!opened && this.#dshCookie?.cookie === cookie) this.#dshCookie = null;
       if (conn.streams.has(streamId)) {
         void emitClosed('failed', { code: 'DSH_PROXY_ERROR', message: 'Local DSH stream error', details: {} });
       }

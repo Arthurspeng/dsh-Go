@@ -187,5 +187,6 @@
   "desktopSshTitle": "SSH-хосты",
   "desktopSshHint": "Прямое подключение к своим серверам — без ретранслятора и без установки DSH",
   "desktopSshLeaveHive": "Из Улья",
-  "desktopSshHiveEnabled": "Улей включён"
+  "desktopSshHiveEnabled": "Улей включён",
+  "desktopSshHiveUnverified": "Отпечаток не подтверждён"
 }

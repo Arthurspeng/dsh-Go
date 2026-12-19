@@ -81,39 +81,51 @@ export class PeerHiveTunnel extends EventEmitter {
   get remoteNodeId() { return this.#remoteNodeId; }
   get closed() { return this.#closed; }
 
-  async connect() {
-    let token = await this.#getClientAccessToken(false);
-    let peer;
-    try {
-      peer = await this.#api.getDeviceDescriptor(token, this.#hostId);
-    } catch (err) {
-      if (err instanceof RemoteApiError && err.status !== 403 && err.isAuthFailure) {
-        token = await this.#getClientAccessToken(true);
-        peer = await this.#api.getDeviceDescriptor(token, this.#hostId);
-      } else {
-        throw err;
-      }
-    }
-    if (peer.role !== 'host' || peer.deviceId !== this.#hostId || !IDENTITY_KEY_RE.test(peer.identityKey)) {
-      throw new RemoteApiError('INVALID_MESSAGE', 'The Server returned an invalid Host descriptor.');
-    }
-    if (peer.online === false) {
-      throw new RemoteApiError('HOST_OFFLINE', 'The target Host is offline.', { retryable: true });
-    }
-    if (this.#pinnedKey) {
-      const expected = Buffer.from(this.#pinnedKey, 'utf8');
-      const actual = Buffer.from(peer.identityKey, 'utf8');
-      if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
-        throw new RemoteApiError('PEER_IDENTITY_MISMATCH', 'Target Host identity key changed; refusing to connect.');
-      }
-    }
-    this.#hostIdentityKey = peer.identityKey;
-    const gateway = await this.#api.discoverHostGateway(token, this.#hostId);
+  #assertOpen() {
+    if (this.#closed) throw new RemoteApiError('TRANSPORT_CLOSED', 'Peer tunnel closed.');
+  }
 
+  async connect() {
     try {
+      this.#assertOpen();
+      let token = await this.#getClientAccessToken(false);
+      this.#assertOpen();
+      let peer;
+      try {
+        peer = await this.#api.getDeviceDescriptor(token, this.#hostId);
+      } catch (err) {
+        this.#assertOpen();
+        if (err instanceof RemoteApiError && err.status !== 403 && err.isAuthFailure) {
+          token = await this.#getClientAccessToken(true);
+          this.#assertOpen();
+          peer = await this.#api.getDeviceDescriptor(token, this.#hostId);
+        } else {
+          throw err;
+        }
+      }
+      this.#assertOpen();
+      if (peer.role !== 'host' || peer.deviceId !== this.#hostId || !IDENTITY_KEY_RE.test(peer.identityKey)) {
+        throw new RemoteApiError('INVALID_MESSAGE', 'The Server returned an invalid Host descriptor.');
+      }
+      if (peer.online === false) {
+        throw new RemoteApiError('HOST_OFFLINE', 'The target Host is offline.', { retryable: true });
+      }
+      if (this.#pinnedKey) {
+        const expected = Buffer.from(this.#pinnedKey, 'utf8');
+        const actual = Buffer.from(peer.identityKey, 'utf8');
+        if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
+          throw new RemoteApiError('PEER_IDENTITY_MISMATCH', 'Target Host identity key changed; refusing to connect.');
+        }
+      }
+      this.#hostIdentityKey = peer.identityKey;
+      const gateway = await this.#api.discoverHostGateway(token, this.#hostId);
+      this.#assertOpen();
+
       await this.#openControlAndNoise(gateway, token, peer.identityKey);
+      this.#assertOpen();
       if (!this.#pinnedKey) this.#onPin?.(this.#hostId, peer.identityKey, peer.name);
       await this.#probeAndLinkHive();
+      this.#assertOpen();
       return this;
     } catch (err) {
       this.close('connect-failed');
@@ -122,6 +134,7 @@ export class PeerHiveTunnel extends EventEmitter {
   }
 
   async #openControlAndNoise(gateway, token, hostIdentityKey) {
+    this.#assertOpen();
     const offered = ['transport.relay', 'transport.relay.attach'];
     const ws = new WebSocket(controlSocketUrl(gateway));
     this.#ws = ws;
@@ -130,10 +143,21 @@ export class PeerHiveTunnel extends EventEmitter {
     let acceptResolve, acceptReject;
     const accepted = new Promise((res, rej) => { acceptResolve = res; acceptReject = rej; });
     const handshaked = new Promise((res, rej) => { handshakeResolve = res; handshakeReject = rej; });
-    const deadline = setTimeout(() => {
-      const err = new RemoteApiError('CONNECTION_FAILED', 'Remote peer connect timed out.', { retryable: true });
+    // Attach no-op rejection handlers upfront so a failure before `await handshaked` never triggers UnhandledPromiseRejection.
+    accepted.catch(() => {});
+    handshaked.catch(() => {});
+    const rejectBoth = err => {
       acceptReject(err);
       handshakeReject(err);
+    };
+    const onTunnelClose = reason => {
+      rejectBoth(new RemoteApiError('TRANSPORT_CLOSED', `Peer tunnel closed (${reason}).`));
+    };
+    this.once('close', onTunnelClose);
+
+    const deadline = setTimeout(() => {
+      const err = new RemoteApiError('CONNECTION_FAILED', 'Remote peer connect timed out.', { retryable: true });
+      rejectBoth(err);
       this.close('timeout');
     }, this.#timeoutMs);
     deadline.unref?.();
@@ -260,22 +284,24 @@ export class PeerHiveTunnel extends EventEmitter {
     });
 
     ws.addEventListener('error', () => {
+      if (this.#closed || this.#ws !== ws) return;
       const err = new RemoteApiError('CONNECTION_FAILED', 'Control WS failed.', { retryable: true });
-      acceptReject(err);
-      handshakeReject(err);
+      rejectBoth(err);
       this.close('socket-error');
     });
     ws.addEventListener('close', () => {
+      if (this.#closed || this.#ws !== ws) return;
       const err = new RemoteApiError('CONNECTION_FAILED', 'Control WS closed.', { retryable: true });
-      acceptReject(err);
-      handshakeReject(err);
+      rejectBoth(err);
       this.close('socket-closed');
     });
 
     try {
       await accepted;
+      this.#assertOpen();
       if (assignment) {
         await this.#attachDataSocket(assignment);
+        this.#assertOpen();
       }
       this.#sendControl('transport.selected', {
         connectionId: this.#connectionId,
@@ -296,31 +322,38 @@ export class PeerHiveTunnel extends EventEmitter {
         data: toBase64Url(step1),
       });
       await handshaked;
+      this.#assertOpen();
     } finally {
       clearTimeout(deadline);
+      this.off('close', onTunnelClose);
     }
   }
 
   #attachDataSocket({ endpoint, ticket, epoch }) {
+    if (this.#closed) return Promise.reject(new RemoteApiError('TRANSPORT_CLOSED', 'Peer tunnel closed.'));
     return new Promise((resolve, reject) => {
       let ws;
       try { ws = new WebSocket(endpoint); }
       catch (err) { return reject(err); }
       this.#dataWs = ws;
       let settled = false;
-      const timer = setTimeout(() => {
+      let timer;
+      const onTunnelClose = reason => fail(new RemoteApiError('TRANSPORT_CLOSED', `Peer tunnel closed (${reason}).`));
+      const fail = err => {
+        clearTimeout(timer);
+        this.off('close', onTunnelClose);
+        if (!settled) { settled = true; reject(err); }
+        this.close('relay-closed');
+      };
+      this.once('close', onTunnelClose);
+      timer = setTimeout(() => {
         if (settled) return;
         settled = true;
+        this.off('close', onTunnelClose);
         reject(new RemoteApiError('CONNECTION_FAILED', 'Relay data attach timed out.', { retryable: true }));
         this.close('relay-timeout');
       }, this.#timeoutMs);
       timer.unref?.();
-
-      const fail = err => {
-        clearTimeout(timer);
-        if (!settled) { settled = true; reject(err); }
-        this.close('relay-closed');
-      };
 
       ws.addEventListener('open', () => {
         if (this.#closed || this.#dataWs !== ws) return safeCloseWs(ws, 1000);
@@ -349,6 +382,7 @@ export class PeerHiveTunnel extends EventEmitter {
           }
           this.#dataReady = true;
           clearTimeout(timer);
+          this.off('close', onTunnelClose);
           if (!settled) { settled = true; resolve(); }
           return;
         }
@@ -369,8 +403,14 @@ export class PeerHiveTunnel extends EventEmitter {
         }
       });
 
-      ws.addEventListener('error', () => fail(new RemoteApiError('CONNECTION_FAILED', 'Relay data WS error.')));
-      ws.addEventListener('close', () => fail(new RemoteApiError('CONNECTION_FAILED', 'Relay data WS closed.')));
+      ws.addEventListener('error', () => {
+        if (this.#closed || this.#dataWs !== ws) return;
+        fail(new RemoteApiError('CONNECTION_FAILED', 'Relay data WS error.'));
+      });
+      ws.addEventListener('close', () => {
+        if (this.#closed || this.#dataWs !== ws) return;
+        fail(new RemoteApiError('CONNECTION_FAILED', 'Relay data WS closed.'));
+      });
     });
   }
 
@@ -480,7 +520,9 @@ export class PeerHiveTunnel extends EventEmitter {
   #helloResolve = null;
 
   async #probeAndLinkHive() {
+    this.#assertOpen();
     const desc = await this.#rpcCall('harness.transport.describe', {});
+    this.#assertOpen();
     const caps = Array.isArray(desc?.capabilities) ? desc.capabilities : [];
     if (!caps.includes('harness.remote.v3') && !caps.includes('agent.backends.v1') && !caps.includes('dsh.go.agents.v1')) {
       throw new RemoteApiError('HARNESS_VERSION_INCOMPATIBLE', 'Target Host does not support agent backends over Remote.');
@@ -489,38 +531,62 @@ export class PeerHiveTunnel extends EventEmitter {
 
     const streamId = uuidV7();
     this.#watchStreamId = streamId;
+    let helloTimer;
+    let onClose;
+    const cleanupHello = () => {
+      clearTimeout(helloTimer);
+      this.#helloResolve = null;
+      if (onClose) this.off('close', onClose);
+    };
     const helloReady = new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new RemoteApiError('RPC_TIMEOUT', 'Hive link hello timed out.')), this.#timeoutMs);
-      timer.unref?.();
-      this.#helloResolve = nodeId => { clearTimeout(timer); resolve(nodeId); };
-      this.once('close', () => { clearTimeout(timer); reject(new RemoteApiError('TRANSPORT_CLOSED', 'Peer tunnel closed before Hive ready.')); });
+      helloTimer = setTimeout(() => {
+        cleanupHello();
+        reject(new RemoteApiError('RPC_TIMEOUT', 'Hive link hello timed out.'));
+      }, this.#timeoutMs);
+      helloTimer.unref?.();
+      onClose = () => {
+        cleanupHello();
+        reject(new RemoteApiError('TRANSPORT_CLOSED', 'Peer tunnel closed before Hive ready.'));
+      };
+      this.#helloResolve = nodeId => {
+        cleanupHello();
+        resolve(nodeId);
+      };
+      this.once('close', onClose);
     });
+    helloReady.catch(() => {});
 
     const openWatch = payload => this.#rpcCall('harness.remote.stream.open', {
       streamId,
       endpoint: 'agentBackends/watch',
       payload,
     });
+    let remoteNodeId;
     try {
-      await openWatch({ args: { request: { node: this.#hub.node.id, hiveOnly: true } } });
-    } catch (err) {
-      const msg = String(err?.message ?? '');
-      // Unmodified upstream plugin Hosts enforce `.strict()` on `{ node }` and reject `hiveOnly`;
-      // fall back to `{ node }` while keeping our local `allowedFeed` fence in `#deliverInboundFrame`.
-      const strictRejected = err instanceof RemoteApiError && (
-        err.code === 'INVALID_PARAMS'
-        || err.code === 'INVALID_MESSAGE'
-        || err.code === 'BAD_REQUEST'
-        || err.code === 'VALIDATION_ERROR'
-        || err.status === 400
-        || /unrecognized_keys|hiveOnly/i.test(msg)
-      );
-      if (!strictRejected || this.#closed) throw err;
-      await openWatch({ args: { request: { node: this.#hub.node.id } } });
-    }
+      try {
+        await openWatch({ args: { request: { node: this.#hub.node.id, hiveOnly: true } } });
+      } catch (err) {
+        const msg = String(err?.message ?? '');
+        // Unmodified upstream plugin Hosts enforce `.strict()` on `{ node }` and reject `hiveOnly`;
+        // fall back to `{ node }` while keeping our local `allowedFeed` fence in `#deliverInboundFrame`.
+        const strictRejected = err instanceof RemoteApiError && (
+          err.code === 'INVALID_PARAMS'
+          || err.code === 'INVALID_MESSAGE'
+          || err.code === 'BAD_REQUEST'
+          || err.code === 'VALIDATION_ERROR'
+          || err.status === 400
+          || /unrecognized_keys|hiveOnly/i.test(msg)
+        );
+        if (!strictRejected || this.#closed) throw err;
+        await openWatch({ args: { request: { node: this.#hub.node.id } } });
+      }
 
-    const remoteNodeId = await helloReady;
-    if (this.#closed) return;
+      this.#assertOpen();
+      remoteNodeId = await helloReady;
+      this.#assertOpen();
+    } finally {
+      cleanupHello();
+    }
     this.#remoteNodeId = remoteNodeId;
     this.#link = this.#hub.node.link(remoteNodeId, frame => this.#queueOutgoing(frame));
     for (const frame of this.#earlyFrames.splice(0)) this.#deliverInboundFrame(frame);
@@ -580,14 +646,6 @@ export class PeerHiveTunnel extends EventEmitter {
     this.#closed = true;
     clearInterval(this.#watchdog);
     this.#watchdog = null;
-    if (this.#watchStreamId && this.#noise?.complete && this.#ws?.readyState === WebSocket.OPEN) {
-      try {
-        void this.#sendRemote(createRemoteMessage('rpc.request', {
-          method: 'harness.remote.stream.close',
-          params: { streamId: this.#watchStreamId },
-        })).catch(() => {});
-      } catch { /* ignore */ }
-    }
     this.#link?.down();
     this.#link = null;
     this.#outgoingFrames = [];
@@ -609,7 +667,8 @@ export class PeerHiveTunnel extends EventEmitter {
 /** Manages concurrent peer Hive tunnels (up to 12 sibling hosts simultaneously). */
 export class ClientHivePool extends EventEmitter {
   #tunnels = new Map(); // hostId -> PeerHiveTunnel
-  #connecting = new Map(); // hostId -> Promise<PeerHiveTunnel>
+  #connecting = new Map(); // hostId -> { tunnel, promise, cancelled }
+  #closed = false;
 
   get connectedHostIds() {
     return [...this.#tunnels.keys()];
@@ -624,9 +683,12 @@ export class ClientHivePool extends EventEmitter {
   }
 
   async connect(options) {
+    if (this.#closed) {
+      throw new RemoteApiError('TRANSPORT_CLOSED', 'Peer hive pool is closed.');
+    }
     const { hostId } = options;
     const inflight = this.#connecting.get(hostId);
-    if (inflight) return inflight;
+    if (inflight && !inflight.cancelled) return inflight.promise;
     if (!this.#tunnels.has(hostId) && this.#tunnels.size + this.#connecting.size >= MAX_CONCURRENT_PEER_TUNNELS) {
       throw new RemoteApiError('RATE_LIMITED', `Maximum of ${MAX_CONCURRENT_PEER_TUNNELS} concurrent peer hosts reached.`);
     }
@@ -636,8 +698,22 @@ export class ClientHivePool extends EventEmitter {
       this.#tunnels.delete(hostId);
       previous.close('replaced');
     }
-    const tunnel = new PeerHiveTunnel(options);
+    const entry = { tunnel: null, promise: null, cancelled: false };
+    const tunnel = new PeerHiveTunnel({
+      ...options,
+      onPin: options.onPin
+        ? (...args) => {
+          if (entry.cancelled || this.#closed) return;
+          options.onPin(...args);
+        }
+        : undefined,
+    });
+    entry.tunnel = tunnel;
     const pending = tunnel.connect().then(() => {
+      if (entry.cancelled || this.#closed || tunnel.closed) {
+        tunnel.close('disconnected');
+        throw new RemoteApiError('TRANSPORT_CLOSED', 'Peer tunnel disconnected.');
+      }
       this.#tunnels.set(hostId, tunnel);
       tunnel.once('close', reason => {
         if (this.#tunnels.get(hostId) === tunnel) {
@@ -648,22 +724,39 @@ export class ClientHivePool extends EventEmitter {
       this.emit('change', { hostId, connected: true });
       return tunnel;
     }).finally(() => {
-      if (this.#connecting.get(hostId) === pending) this.#connecting.delete(hostId);
+      if (this.#connecting.get(hostId) === entry) this.#connecting.delete(hostId);
     });
-    this.#connecting.set(hostId, pending);
+    entry.promise = pending;
+    this.#connecting.set(hostId, entry);
     return pending;
   }
 
   disconnect(hostId) {
     if (hostId !== undefined && hostId !== null) {
+      let any = false;
+      const inflight = this.#connecting.get(hostId);
+      if (inflight) {
+        inflight.cancelled = true;
+        this.#connecting.delete(hostId);
+        inflight.tunnel.close('disconnected');
+        any = true;
+      }
       const tunnel = this.#tunnels.get(hostId);
-      if (!tunnel) return false;
-      this.#tunnels.delete(hostId);
-      tunnel.close('disconnected');
-      this.emit('change', { hostId, connected: false, reason: 'disconnected' });
-      return true;
+      if (tunnel) {
+        this.#tunnels.delete(hostId);
+        tunnel.close('disconnected');
+        any = true;
+      }
+      if (any) this.emit('change', { hostId, connected: false, reason: 'disconnected' });
+      return any;
     }
     let any = false;
+    for (const [id, inflight] of [...this.#connecting]) {
+      inflight.cancelled = true;
+      this.#connecting.delete(id);
+      inflight.tunnel.close('disconnected');
+      any = true;
+    }
     for (const [id, tunnel] of [...this.#tunnels]) {
       this.#tunnels.delete(id);
       tunnel.close('disconnected');
@@ -674,6 +767,8 @@ export class ClientHivePool extends EventEmitter {
   }
 
   close() {
+    if (this.#closed) return;
+    this.#closed = true;
     this.disconnect();
   }
 }

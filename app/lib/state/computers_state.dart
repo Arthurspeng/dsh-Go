@@ -84,10 +84,16 @@ class PairedComputer {
 
 @immutable
 class ComputersState {
-  const ComputersState({this.computers = const [], this.loaded = false});
+  const ComputersState({this.computers = const [], this.loaded = false, this.relayRevisions = const {}});
 
   final List<PairedComputer> computers;
   final bool loaded;
+
+  /// Monotonic per-computer revision bumped whenever its relay URL or token changes,
+  /// so active links rebuild and dial with updated credentials.
+  final Map<String, int> relayRevisions;
+
+  int relayRevision(String id) => relayRevisions[id] ?? 0;
 
   PairedComputer? byId(String id) {
     for (final each in computers) {
@@ -153,25 +159,46 @@ class ComputersController extends Notifier<ComputersState> {
     } catch (_) {
       // Nothing readable: as if none was paired.
     }
-    if (owner.mounted) state = ComputersState(computers: computers, loaded: true);
+    if (owner.mounted) {
+      state = ComputersState(computers: computers, loaded: true, relayRevisions: state.relayRevisions);
+    }
   }
 
-  Future<void> _persist(List<PairedComputer> computers) async {
+  Future<void> _persist(List<PairedComputer> computers, {Map<String, int>? relayRevisions}) async {
     final saved = await (await SharedPreferences.getInstance()).setString(
       prefsKey,
       jsonEncode([for (final each in computers) each.toJson()]),
     );
     if (!saved) throw StateError('could not save paired computers');
-    if (ref.mounted) state = ComputersState(computers: List.unmodifiable(computers), loaded: true);
+    if (ref.mounted) {
+      state = ComputersState(
+        computers: List.unmodifiable(computers),
+        loaded: true,
+        relayRevisions: Map.unmodifiable(relayRevisions ?? state.relayRevisions),
+      );
+    }
   }
 
-  Future<void> _mutate(List<PairedComputer>? Function(List<PairedComputer> current) transform) {
+  Future<void> _mutate(
+    List<PairedComputer>? Function(List<PairedComputer> current) transform, {
+    String? bumpRelayRevisionId,
+    String? removeRelayRevisionId,
+  }) {
     final op = _writeQueue.then((_) async {
       await ready;
       if (!ref.mounted) return;
       final next = transform(state.computers);
       if (next == null) return;
-      await _persist(next);
+      Map<String, int>? nextRevisions;
+      if (bumpRelayRevisionId != null) {
+        nextRevisions = {
+          ...state.relayRevisions,
+          bumpRelayRevisionId: (state.relayRevisions[bumpRelayRevisionId] ?? 0) + 1,
+        };
+      } else if (removeRelayRevisionId != null && state.relayRevisions.containsKey(removeRelayRevisionId)) {
+        nextRevisions = Map<String, int>.of(state.relayRevisions)..remove(removeRelayRevisionId);
+      }
+      await _persist(next, relayRevisions: nextRevisions);
     });
     _writeQueue = op.catchError((Object _) {});
     return op;
@@ -213,11 +240,18 @@ class ComputersController extends Notifier<ComputersState> {
     final id = gatewayKeyHash(link.key);
     final previous = state.byId(id);
     final secrets = ref.read(secretStoreProvider);
+    final prevTokenRaw = previous == null ? null : await secrets.read(relayTokenKey(id));
+    final prevToken = prevTokenRaw != null && prevTokenRaw.isNotEmpty ? prevTokenRaw : null;
+    String? nextToken = prevToken;
     if (link.relay != null && effectiveToken != null) {
       await secrets.write(relayTokenKey(id), effectiveToken);
+      nextToken = effectiveToken;
     } else if (link.relay == null || (previous?.relay != null && previous!.relay != link.relay)) {
       await secrets.delete(relayTokenKey(id));
+      nextToken = null;
     }
+    final relayOrTokenChanged =
+        previous != null && (previous.relay != link.relay || nextToken != prevToken);
     final computer = PairedComputer(
       id: id,
       name: name.isEmpty ? (used ?? link.relay ?? id) : name,
@@ -235,6 +269,7 @@ class ComputersController extends Notifier<ComputersState> {
           if (each.id != id) each,
         computer,
       ],
+      bumpRelayRevisionId: relayOrTokenChanged ? id : null,
     );
     return computer;
   }
@@ -300,19 +335,27 @@ class ComputersController extends Notifier<ComputersState> {
     final newToken = trimmedToken != null && trimmedToken.isNotEmpty ? trimmedToken : null;
 
     final secrets = ref.read(secretStoreProvider);
+    final prevTokenRaw = await secrets.read(relayTokenKey(id));
+    final prevToken = prevTokenRaw != null && prevTokenRaw.isNotEmpty ? prevTokenRaw : null;
+    String? effectiveNextToken = prevToken;
     if (clearRelay || nextRelay == null) {
       await secrets.delete(relayTokenKey(id));
+      effectiveNextToken = null;
     } else if (newToken != null) {
       await secrets.write(relayTokenKey(id), newToken);
+      effectiveNextToken = newToken;
     } else if (clearToken || relayChanged) {
       await secrets.delete(relayTokenKey(id));
+      effectiveNextToken = null;
     }
+    final shouldBump = relayChanged || newToken != null || effectiveNextToken != prevToken;
 
     await _mutate(
       (computers) => [
         for (final each in computers)
           if (each.id == id) each.copyWith(relay: nextRelay, clearRelay: clearRelay) else each,
       ],
+      bumpRelayRevisionId: shouldBump ? id : null,
     );
   }
 
@@ -328,7 +371,10 @@ class ComputersController extends Notifier<ComputersState> {
   }
 
   Future<void> remove(String id) async {
-    await _mutate((computers) => [...computers.where((each) => each.id != id)]);
+    await _mutate(
+      (computers) => [...computers.where((each) => each.id != id)],
+      removeRelayRevisionId: id,
+    );
     await ref.read(secretStoreProvider).delete(relayTokenKey(id));
     unawaited(ref.read(activeHostProvider.notifier).forget((host) => host == HostRef.computer(id)));
   }

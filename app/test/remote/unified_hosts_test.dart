@@ -159,6 +159,9 @@ class _FakeRoad implements ComputerRoad {
   void dropDsh() {}
 
   @override
+  void onConnected() {}
+
+  @override
   Future<void> close() async => closed = true;
 }
 
@@ -169,9 +172,11 @@ class _MultiHostFakeRelay extends FakeRelayBackend implements RelayMultiHostBack
   final disconnectedHosts = <String>[];
   final resolvedScans = <String>[];
   final activeClients = <String, DshClient>{};
+  RelayStateCallback? lastOnState;
 
   @override
   Future<DshClient> connectHost(RelayHost host, {RelayStateCallback? onState}) async {
+    lastOnState = onState;
     if (clientFactory != null) {
       onState?.call(RelayConnectionState.connecting, null);
       onState?.call(RelayConnectionState.handshaking, null);
@@ -617,6 +622,75 @@ void main() {
       expect(link.status.phase, HostLinkPhase.failed);
       expect(link.status.error?.kind, HostLinkErrorKind.hostKeyMismatch);
     });
+
+    test('never exposes null or closed currentClient on connected status during open or fallback-to-primary switch', () async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final host = await _FakeHostHttp.start(hasDsh: false);
+        addTearDown(() => host.server.close(force: true));
+        final road = _FakeRoad(host);
+        // First open fails primary so UnifiedComputerLink connects via fallback first.
+        road.failures.add(const GatewayException('unreachable', 'temporarily off-LAN'));
+
+        final relayHost = RelayHost(id: 'r-study', name: '书房电脑', online: true, identityKey: keyA);
+        final fallbackCarrier = _StubRemoteCarrier(hostId: 'r-study', stubHasDsh: false, stubGatewayId: computerA.id);
+        final relay = _MultiHostFakeRelay(
+          user: sampleRelayUser,
+          hosts: [relayHost],
+          clientFactory: (_) => DshClient.withCarrier(fallbackCarrier),
+        );
+        final primary = ComputerLink(
+          road: road,
+          name: '书房电脑',
+          retryFirstOpen: false,
+          backoff: Backoff(maxAttempts: 1),
+          connectClient: ({required baseUri, required token, required hostHeader}) async =>
+              DshClient(DshConnection(baseUri, hostHeader: hostHeader)),
+        );
+        final link = UnifiedComputerLink(
+          primary: primary,
+          computerKey: keyA,
+          resolveFallback: () async => (backend: relay, host: relayHost),
+          backoff: Backoff(maxAttempts: 0),
+        );
+        addTearDown(link.close);
+
+        final connectedClients = <DshClient?>[];
+        final connectedCarriersClosed = <bool>[];
+        final sub = link.statuses.listen((s) {
+          if (s.phase == HostLinkPhase.connected) {
+            final c = link.currentClient;
+            connectedClients.add(c);
+            connectedCarriersClosed.add(c?.remoteCarrier is _StubRemoteCarrier ? (c!.remoteCarrier! as _StubRemoteCarrier).closedFlag : false);
+          }
+        });
+        addTearDown(sub.cancel);
+
+        // 1. Open via fallback: connected fires ONCE and currentClient is already the live fallback client.
+        final fallbackClient = await link.open();
+        expect(link.usingFallback, isTrue);
+        expect(connectedClients, hasLength(1));
+        expect(connectedClients.single, same(fallbackClient));
+        expect(connectedCarriersClosed.single, isFalse);
+
+        // 2. Simulate fallback failing, then reopen (now primary succeeds):
+        // _disposeFallback must clear _client before closing fallback, and primary connected
+        // must fire ONCE with the new live primary client (never the closed fallback client).
+        relay.lastOnState?.call(
+          RelayConnectionState.failed,
+          const HostLinkError(HostLinkErrorKind.unreachable, 'drop'),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(link.status.phase, HostLinkPhase.failed);
+
+        final primaryClient = await link.open();
+        expect(link.usingFallback, isFalse);
+        expect(fallbackCarrier.closedFlag, isTrue);
+        expect(connectedClients, hasLength(2));
+        expect(connectedClients.last, same(primaryClient));
+        expect(identical(connectedClients.last, fallbackClient), isFalse);
+        expect(connectedCarriersClosed.last, isFalse);
+      }, _RealHttpOverrides());
+    });
   });
 
   group('Agents-only hasDsh & per-host RelayHostLink isolation', () {
@@ -836,4 +910,96 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   });
+
+  group('RemoteScreen merged computer keyChanged re-trust and failed row tap retry', () {
+    testWidgets('_ActiveCard re-trusts merged computer on hostKeyMismatch and _ComputersSection tap retries', (
+      tester,
+    ) async {
+      final secrets = MemorySecretStore();
+      final changedHost = RelayHost(
+        id: 'r-study',
+        name: '书房电脑',
+        online: true,
+        platform: 'windows',
+        identityKey: keyA,
+        fingerprint: 'DEAD BEEF CAFE BABE',
+        trust: RelayTrust.keyChanged,
+      );
+      final relay = _MultiHostFakeRelay(user: sampleRelayUser, hosts: [changedHost]);
+      SharedPreferences.setMockInitialValues({
+        ComputersController.prefsKey: jsonEncode([computerA.toJson()]),
+      });
+
+      final hostRef = HostRef.computer(computerA.id);
+      var retries = 0;
+
+      usePhoneSurface(tester);
+      await tester.pumpWidget(
+        goldenApp(
+          home: const RemoteScreen(),
+          brightness: Brightness.light,
+          overrides: [
+            secretStoreProvider.overrideWithValue(secrets),
+            networkKicksProvider.overrideWithValue(const Stream.empty()),
+            relayBackendProvider.overrideWithValue(relay),
+            hostLinkStatusProvider.overrideWith(
+              (ref, host) => Stream.value(
+                host == hostRef
+                    ? const HostLinkStatus(
+                        HostLinkPhase.failed,
+                        error: HostLinkError(HostLinkErrorKind.hostKeyMismatch, '身份指纹变了'),
+                      )
+                    : HostLinkStatus.idle,
+              ),
+            ),
+            remoteConnectionProvider.overrideWith2(
+              (arg) => _RetryCountingRemoteConnection(arg, onRetry: () => retries++),
+            ),
+            urlOpenerProvider.overrideWithValue((_) async => true),
+            localRuntimeProvider.overrideWith(
+              () => FakeRuntime(const LocalRuntimeState(loaded: true, status: runningStatus)),
+            ),
+          ],
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
+
+      final container = ProviderScope.containerOf(tester.element(find.byType(RemoteScreen)));
+      container.read(activeHostProvider.notifier).select(hostRef);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
+
+      // 1) _ActiveCard exposes "重新信任" for merged HostKind.computer failing with hostKeyMismatch.
+      expect(find.text('重新信任'), findsOneWidget);
+      await tester.tap(find.text('重新信任'));
+      await tester.pumpAndSettle();
+
+      // RelayTrustDialog opens with the changed fingerprint; confirming calls forgetHost + retry.
+      expect(find.text('DEAD BEEF CAFE BABE'), findsOneWidget);
+      await tester.tap(find.widgetWithText(FilledButton, '重新信任'));
+      await tester.pumpAndSettle();
+      expect(relay.forgotten, ['r-study']);
+      expect(retries, 1);
+
+      // 2) Tapping the failed active computer row in _ComputersSection triggers retry() via _use().
+      await tester.ensureVisible(find.byKey(ValueKey('computer-${computerA.id}')));
+      await tester.tap(find.byKey(ValueKey('computer-${computerA.id}')));
+      await tester.pumpAndSettle();
+      expect(retries, 2);
+      expect(tester.takeException(), isNull);
+    });
+  });
+}
+
+class _RetryCountingRemoteConnection extends RemoteConnectionController {
+  _RetryCountingRemoteConnection(super.host, {required this.onRetry});
+
+  final VoidCallback onRetry;
+
+  @override
+  Future<HostConnection?> build() async => null;
+
+  @override
+  void retry() => onRetry();
 }

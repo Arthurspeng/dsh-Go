@@ -204,6 +204,89 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('changing or clearing relay URL clears previous server token unless a new token is entered', (
+    tester,
+  ) async {
+    useDesktop(tester, const Size(1100, 760));
+    mockClipboard(tester);
+
+    final calls = <({bool? enabled, String? url, bool clearUrl, String? token, bool clearToken})>[];
+    final fake = FakeComputer(
+      ThisComputer(
+        phase: ThisComputerPhase.ready,
+        gateway: sampleGateway(
+          pairing: samplePairing(),
+          relay: const GatewayRelayState(
+            enabled: true,
+            url: 'https://relay-a.example.com',
+            hasToken: true,
+            status: GatewayRelayStatus.connected,
+          ),
+        ),
+      ),
+      onConfigureRelay: ({enabled, url, clearUrl = false, token, clearToken = false}) async {
+        calls.add((enabled: enabled, url: url, clearUrl: clearUrl, token: token, clearToken: clearToken));
+      },
+    );
+    await tester.pumpWidget(_harness(fake));
+    await _settle(tester);
+    expect(find.byKey(const ValueKey('devices-relay-token-badge')), findsOneWidget);
+
+    // 1. Change URL A -> B without entering a new token -> must clear old token automatically.
+    await tester.ensureVisible(find.byKey(const ValueKey('devices-relay-configure')));
+    await tester.tap(find.byKey(const ValueKey('devices-relay-configure')));
+    await _settle(tester);
+    await tester.enterText(find.byKey(const ValueKey('devices-relay-url-input')), 'https://relay-b.example.com');
+    await tester.ensureVisible(find.byKey(const ValueKey('devices-relay-save')));
+    await tester.tap(find.byKey(const ValueKey('devices-relay-save')));
+    await _settle(tester);
+
+    expect(calls, hasLength(1));
+    expect(calls.last.url, 'https://relay-b.example.com');
+    expect(calls.last.clearUrl, isFalse);
+    expect(calls.last.token, isNull);
+    expect(calls.last.clearToken, isTrue);
+    expect(find.byKey(const ValueKey('devices-relay-token-badge')), findsNothing);
+
+    // 2. Change URL B -> C WITH a new token -> sends new token and clearToken: false.
+    await tester.ensureVisible(find.byKey(const ValueKey('devices-relay-configure')));
+    await tester.tap(find.byKey(const ValueKey('devices-relay-configure')));
+    await _settle(tester);
+    await tester.enterText(find.byKey(const ValueKey('devices-relay-url-input')), 'https://relay-c.example.com');
+    await tester.enterText(find.byKey(const ValueKey('devices-relay-token-input')), 'relay-c-secret');
+    await tester.ensureVisible(find.byKey(const ValueKey('devices-relay-save')));
+    await tester.tap(find.byKey(const ValueKey('devices-relay-save')));
+    await _settle(tester);
+
+    expect(calls, hasLength(2));
+    expect(calls.last.url, 'https://relay-c.example.com');
+    expect(calls.last.token, 'relay-c-secret');
+    expect(calls.last.clearToken, isFalse);
+    expect(find.byKey(const ValueKey('devices-relay-token-badge')), findsOneWidget);
+
+    // 3. Clear URL -> must pass clearUrl: true, clearToken: true, enabled: false, and drop hasToken.
+    await tester.ensureVisible(find.byKey(const ValueKey('devices-relay-configure')));
+    await tester.tap(find.byKey(const ValueKey('devices-relay-configure')));
+    await _settle(tester);
+    await tester.enterText(find.byKey(const ValueKey('devices-relay-url-input')), '');
+    await tester.ensureVisible(find.byKey(const ValueKey('devices-relay-save')));
+    await tester.tap(find.byKey(const ValueKey('devices-relay-save')));
+    await _settle(tester);
+
+    expect(calls, hasLength(3));
+    expect(calls.last.url, isNull);
+    expect(calls.last.clearUrl, isTrue);
+    expect(calls.last.token, isNull);
+    expect(calls.last.clearToken, isTrue);
+    expect(calls.last.enabled, isFalse);
+    expect(find.byKey(const ValueKey('devices-relay-token-badge')), findsNothing);
+    expect(
+      ProviderScope.containerOf(tester.element(find.byType(DevicesPage))).read(thisComputerProvider).gateway!.relay!.hasToken,
+      isFalse,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Join another computer accepts &r= links and prompts for relay token on 502 unauthorized', (
     tester,
   ) async {

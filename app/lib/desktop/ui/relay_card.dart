@@ -111,6 +111,8 @@ class _RelayCardState extends ConsumerState<RelayCard> {
     }
 
     final hadUrl = widget.relay.url != null && widget.relay.url!.isNotEmpty;
+    final urlChanged = normalized != widget.relay.url;
+    final nextToken = normalized != null && rawToken.isNotEmpty ? rawToken : null;
     final bool? nextEnabled = normalized == null
         ? false
         : (_enableOnSave || (!widget.relay.enabled && !hadUrl) ? true : null);
@@ -127,8 +129,9 @@ class _RelayCardState extends ConsumerState<RelayCard> {
             enabled: nextEnabled,
             url: normalized,
             clearUrl: normalized == null,
-            token: rawToken.isNotEmpty ? rawToken : null,
-            clearToken: _clearToken && rawToken.isEmpty,
+            token: nextToken,
+            // Changing or clearing the relay URL clears any previous server's token unless replaced.
+            clearToken: (_clearToken || normalized == null || urlChanged) && nextToken == null,
           );
       if (mounted) _closeEditor();
     } catch (_) {

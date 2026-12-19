@@ -12012,6 +12012,9 @@ class L10nEn extends L10n {
   String get desktopSshHiveEnabled => 'Hive enabled';
 
   @override
+  String get desktopSshHiveUnverified => 'Fingerprint unverified';
+
+  @override
   String get desktopWindowTrayHardwareRender => 'Restore hardware rendering & restart';
 
   @override
@@ -24828,10 +24831,6 @@ class L10nEn extends L10n {
       'Forwards to a fixed port on remote 127.0.0.1 only—never starts, stops, or restarts DSH.';
 
   @override
-  String get remoteAgentsOnlyHelp =>
-      'Skip DSH and use the remote agent host only (Antigravity, Codex, Claude, Hive, etc.). Requires Node 22+.';
-
-  @override
   String get remoteAgentsOnlyConnected => 'Connected over SSH (agents only)';
 
   @override
@@ -25654,10 +25653,6 @@ class L10nEn extends L10n {
   }
 
   @override
-  String get remoteRelaySwitchWarning =>
-      'DSH Remote connects to one host at a time. Switching disconnects the previous host.';
-
-  @override
   String get remoteConnectComputer => 'Connect a computer or server';
 
   @override
@@ -25767,9 +25762,6 @@ class L10nEn extends L10n {
 
   @override
   String get remoteErrRefreshHosts => 'Couldn’t refresh host list';
-
-  @override
-  String get remoteSwitchWarning => 'Connects to one host at a time. Switching disconnects the previous host.';
 
   @override
   String remoteHostOfflineHint(String name) {
@@ -26804,13 +26796,6 @@ class L10nEn extends L10n {
 
   @override
   String get remotePairEntry => 'Pair a computer by scanning';
-
-  @override
-  String get remotePairEntryHint =>
-      'Scan the QR code in your computer’s Remote plugin. No Remote account needed (sign in to DeepSeek first).';
-
-  @override
-  String get remotePairAddComputer => 'Add a computer by scanning';
 
   @override
   String get remotePairTitle => 'Pair a computer';

@@ -5,7 +5,6 @@
   "remoteAgentsOnly": "仅 Agent",
   "remoteManagedHelp": "自动启动或复用托管 DSH；若已有实例无法复用，不会自动替换。",
   "remoteAttachOnlyHelp": "仅转发到远端 127.0.0.1 指定端口，不启停或重启 DSH。",
-  "remoteAgentsOnlyHelp": "跳过 DSH，仅连接远端 Agent 主机（Antigravity、Codex、Claude、蜂群等），需要 Node 22+。",
   "remoteAgentsOnlyConnected": "已连接 SSH（仅 Agent）",
   "remoteDshPort": "远端 DSH 端口",
   "remoteDshToken": "DSH 登录令牌",
@@ -580,7 +579,6 @@
       }
     }
   },
-  "remoteRelaySwitchWarning": "DSH Remote 一次只连一台主机，切换会断开上一台",
   "remoteConnectComputer": "连接电脑或服务器",
   "remoteManageHosts": "管理远程主机",
   "remoteConnectionMethods": "通过 SSH 或 DSH Remote",
@@ -643,7 +641,6 @@
     }
   },
   "remoteErrRefreshHosts": "没能刷新主机列表",
-  "remoteSwitchWarning": "一次只连一台主机，切换会断开上一台",
   "remoteHostOfflineHint": "「{name}」离线中，请在电脑上启动 DSH 后重试",
   "@remoteHostOfflineHint": {
     "placeholders": {

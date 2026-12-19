@@ -38,7 +38,7 @@ class SshHostsCard extends ConsumerWidget {
     final l10n = context.l10n, theme = Theme.of(context), colors = DshColors.of(context);
     final hairline = DshSurfaces.of(context).card.hairline;
     final hosts = ref.watch(hostsProvider.select((s) => s.ssh));
-    final anyInHive = hosts.any((h) => h.joinHive);
+    final anyInHive = hosts.any((h) => h.joinHive && (h.hostKeyFingerprint?.isNotEmpty ?? false));
 
     return GlassSurface(
       key: const ValueKey('devices-ssh-card'),
@@ -143,16 +143,20 @@ class _SshHostRowState extends ConsumerState<_SshHostRow> {
   Future<void> _toggleHive() async {
     if (_toggling) return;
     final host = widget.host;
+    final pinned = host.hostKeyFingerprint?.isNotEmpty ?? false;
+    final hiveActive = host.joinHive && pinned;
     setState(() => _toggling = true);
     try {
-      if (host.joinHive) {
+      if (hiveActive) {
         await ref.read(hostsProvider.notifier).setSshJoinHive(host.id, false);
       } else {
-        if (host.hostKeyFingerprint == null || host.hostKeyFingerprint!.isEmpty) {
-          final pinned = await ensureSshHostKeyPinned(context, ref, host);
-          if (!pinned || !mounted) return;
+        if (!pinned) {
+          final ok = await ensureSshHostKeyPinned(context, ref, host);
+          if (!ok || !mounted) return;
         }
-        await ref.read(hostsProvider.notifier).setSshJoinHive(host.id, true);
+        if (!host.joinHive) {
+          await ref.read(hostsProvider.notifier).setSshJoinHive(host.id, true);
+        }
       }
     } finally {
       if (mounted) setState(() => _toggling = false);
@@ -165,8 +169,10 @@ class _SshHostRowState extends ConsumerState<_SshHostRow> {
     final host = widget.host;
     final refHost = HostRef.ssh(host.id);
     final active = ref.watch(activeHostProvider);
-    // Watch live link status only for Hive-joined or active hosts so unjoined hosts never auto-dial.
-    final observeLive = host.joinHive || active == refHost;
+    final pinned = host.hostKeyFingerprint?.isNotEmpty ?? false;
+    final hiveActive = host.joinHive && pinned;
+    // Watch live link status only for pinned Hive-joined or active hosts so unpinned/unjoined hosts never auto-dial.
+    final observeLive = hiveActive || active == refHost;
     final status = observeLive
         ? (ref.watch(hostLinkStatusProvider(refHost)).value ?? HostLinkStatus.idle)
         : HostLinkStatus.idle;
@@ -179,11 +185,9 @@ class _SshHostRowState extends ConsumerState<_SshHostRow> {
     };
     final connected = status.phase == HostLinkPhase.connected;
     final modeLabel = host.dshMode == SshDshMode.none ? l10n.remoteAgentsOnly : 'DSH';
-    final hiveLabel = !host.joinHive
-        ? null
-        : connected
-        ? l10n.desktopRemoteInHive
-        : l10n.desktopSshHiveEnabled;
+    final hiveLabel = hiveActive
+        ? (connected ? l10n.desktopRemoteInHive : l10n.desktopSshHiveEnabled)
+        : (host.joinHive ? l10n.desktopSshHiveUnverified : null);
 
     final actionStyle = ButtonStyle(
       minimumSize: const WidgetStatePropertyAll(Size(0, 30)),
@@ -249,7 +253,7 @@ class _SshHostRowState extends ConsumerState<_SshHostRow> {
             onPressed: _toggling ? null : widget.onEdit,
           ),
           const SizedBox(width: 6),
-          if (host.joinHive)
+          if (hiveActive)
             TextButton(
               key: ValueKey('devices-ssh-hive-${host.id}'),
               style: actionStyle.copyWith(foregroundColor: WidgetStatePropertyAll(colors.textTertiary)),

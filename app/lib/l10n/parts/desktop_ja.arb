@@ -187,5 +187,6 @@
   "desktopSshTitle": "SSH ホスト",
   "desktopSshHint": "自分のサーバーへ直接接続。リレー不要、DSH なしでも使えます",
   "desktopSshLeaveHive": "ハイブから外す",
-  "desktopSshHiveEnabled": "ハイブ有効"
+  "desktopSshHiveEnabled": "ハイブ有効",
+  "desktopSshHiveUnverified": "フィンガープリント未確認"
 }

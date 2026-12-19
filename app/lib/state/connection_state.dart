@@ -232,21 +232,24 @@ final computerRoadProvider = Provider.autoDispose.family<ComputerRoad?, HostRef>
   if (host.isThisComputer) {
     final place = ref.watch(thisHostPlaceProvider);
     if (place != null) road = LoopbackRoad(place);
-  } else if (ref.watch(computersProvider.select((s) => s.byId(host.id)?.key)) != null) {
-    final computers = ref.read(computersProvider.notifier);
-    road = GatewayRoad(
-      () {
-        final computer = ref.read(computersProvider).byId(host.id);
-        if (computer == null) throw const GatewayException('unknown');
-        return computers.dial(computer);
-      },
-      upgradeToP2p: (relaySession) {
-        if (!ref.mounted) return Future<GatewaySession?>.value(null);
-        final computer = ref.read(computersProvider).byId(host.id);
-        if (computer == null) return Future<GatewaySession?>.value(null);
-        return computers.upgradeToP2p(computer, relaySession);
-      },
-    );
+  } else {
+    final (key, _) = ref.watch(computersProvider.select((s) => (s.byId(host.id)?.key, s.relayRevision(host.id))));
+    if (key != null) {
+      final computers = ref.read(computersProvider.notifier);
+      road = GatewayRoad(
+        () {
+          final computer = ref.read(computersProvider).byId(host.id);
+          if (computer == null) throw const GatewayException('unknown');
+          return computers.dial(computer);
+        },
+        upgradeToP2p: (relaySession) {
+          if (!ref.mounted) return Future<GatewaySession?>.value(null);
+          final computer = ref.read(computersProvider).byId(host.id);
+          if (computer == null) return Future<GatewaySession?>.value(null);
+          return computers.upgradeToP2p(computer, relaySession);
+        },
+      );
+    }
   }
   return road;
 });
@@ -331,11 +334,14 @@ final hostLinkProvider = Provider.autoDispose.family<HostLink?, HostRef>((ref, h
           }
           if (!ref.mounted || !account.signedIn) return null;
           final cached = matchingRelayHost(computer, account.hosts);
-          if (cached != null && cached.online) return (backend: backend, host: cached);
+          if (cached != null && cached.online && cached.trust != RelayTrust.keyChanged) {
+            return (backend: backend, host: cached);
+          }
           try {
             final fresh = matchingRelayHost(computer, await backend.listHosts(refresh: true));
             if (fresh != null && fresh.online) return (backend: backend, host: fresh);
           } catch (_) {}
+          if (cached != null && cached.online) return (backend: backend, host: cached);
           return null;
         },
         kicks: ref.read(networkKicksProvider),

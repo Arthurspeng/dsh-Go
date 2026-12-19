@@ -238,6 +238,7 @@ class ComputerLink implements HostLink {
       client ??= _useAgentsOnly(address);
       _checkOpen();
       _emit(HostLinkStatus(HostLinkPhase.connected, completed: HostLinkStep.values.toSet()));
+      _road.onConnected();
       _startProbe();
       return client;
     } catch (e) {

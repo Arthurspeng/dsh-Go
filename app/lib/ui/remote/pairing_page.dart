@@ -40,14 +40,6 @@ final pairingScannerProvider = Provider<PairingScannerBuilder>((ref) {
   return (context, onCode) => _CameraScanner(onCode: onCode);
 });
 
-/// Whether the current Remote Server pairs by scanning (the entry shows only
-/// then).
-final relayPairingSupportProvider = FutureProvider.autoDispose<bool>((ref) async {
-  final backend = ref.watch(relayBackendProvider);
-  if (!backend.available || backend is! RelayPairingBackend) return false;
-  return (backend as RelayPairingBackend).supportsPairing();
-});
-
 class RemotePairingPage extends ConsumerStatefulWidget {
   const RemotePairingPage({super.key, this.computers = false, this.link, this.unified = false});
 

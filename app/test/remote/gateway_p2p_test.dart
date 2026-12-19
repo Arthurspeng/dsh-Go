@@ -374,6 +374,7 @@ void main() {
         },
       );
       await lanRoad.connectAgents();
+      lanRoad.onConnected();
       await Future<void>.delayed(const Duration(milliseconds: 30));
       expect(upgradeCalls, 0);
       await lanRoad.close();
@@ -393,9 +394,93 @@ void main() {
         },
       );
       await legacyRoad.connectAgents();
+      legacyRoad.onConnected();
       await Future<void>.delayed(const Duration(milliseconds: 30));
       expect(upgradeCalls, 0);
       await legacyRoad.close();
+    });
+
+    test('defers immediately-ready P2P upgrade until initial agentHostPing/startDsh/login finishes', () async {
+      final dshStarted = Completer<void>();
+      final slowDshServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => slowDshServer.close(force: true));
+      slowDshServer.listen((request) async {
+        await request.drain<void>();
+        final path = request.uri.path;
+        if (path == '/dsh-go/v1/agent-host') {
+          request.response
+            ..statusCode = 200
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({'v': 1, 'version': '0.1.0', 'build': 'p2p-race-test'}));
+          await request.response.close();
+          return;
+        }
+        if (path == '/dsh-go/v1/dsh' && request.method == 'GET') {
+          request.response
+            ..statusCode = 200
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({'v': 1, 'installed': true, 'running': false}));
+          await request.response.close();
+          return;
+        }
+        if (path == '/dsh-go/v1/dsh' && request.method == 'POST') {
+          // Simulate slow cold-start of DSH while P2P upgrade would otherwise race in immediately.
+          await Future<void>.delayed(const Duration(milliseconds: 80));
+          if (!dshStarted.isCompleted) dshStarted.complete();
+          request.response
+            ..statusCode = 200
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({'v': 1, 'installed': true, 'running': true, 'port': slowDshServer.port, 'token': 'dsh-tok'}));
+          await request.response.close();
+          return;
+        }
+        request.response.statusCode = 404;
+        await request.response.close();
+      });
+
+      final relayPeer = _TunnelHostPeer.create(httpPort: slowDshServer.port, keys: hostKeys, deviceKey: identity.publicKey);
+      final p2pPeer = _TunnelHostPeer.create(httpPort: slowDshServer.port, keys: hostKeys, deviceKey: identity.publicKey);
+
+      final timeline = <String>[];
+      final upgraded = Completer<void>();
+
+      final road = GatewayRoad(
+        () => relayPeer.connectClient(identity, tagPath: GatewayPath.relay),
+        onPath: (path) {
+          if (path == GatewayPath.p2p && !upgraded.isCompleted) upgraded.complete();
+        },
+        upgradeToP2p: (_) async {
+          timeline.add('upgrade-start');
+          return p2pPeer.connectClient(identity, tagPath: GatewayPath.p2p);
+        },
+      );
+
+      final link = ComputerLink(
+        road: road,
+        name: 'Desk',
+        probeEvery: const Duration(seconds: 30),
+        connectClient: ({required baseUri, required token, required hostHeader}) async {
+          expect(dshStarted.isCompleted, isTrue);
+          expect(timeline, isEmpty, reason: 'upgradeToP2p must not start before DSH login finishes');
+          timeline.add('dsh-login');
+          return DshClient(DshConnection(baseUri, hostHeader: hostHeader));
+        },
+      );
+      addTearDown(link.close);
+
+      await link.open();
+      expect(link.status.phase, HostLinkPhase.connected);
+      expect(link.hasDsh, isTrue, reason: 'in-flight startDshOnComputer/login must not be dropped to agents-only');
+      expect(timeline.first, 'dsh-login');
+
+      await upgraded.future.timeout(const Duration(seconds: 5));
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(timeline, ['dsh-login', 'upgrade-start']);
+      expect(road.currentPath, GatewayPath.p2p);
+      expect(link.hasDsh, isTrue);
+      expect(link.status.phase, HostLinkPhase.connected);
+      await link.agents!.agentHostPing();
+      expect(p2pPeer.openedStreams, greaterThan(0));
     });
 
     test('triggers onBroken and reconnects if promoted p2p session later breaks', () async {

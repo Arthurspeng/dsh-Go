@@ -185,7 +185,7 @@ async function startTestRelay(undo, { token = null, basePath = '', heartbeatMs =
   const hosts = new Map(); // keyHash -> ws
   const pending = new Map(); // streamId -> { keyHash, ticket, dialerWs, timer }
   const activePairs = new Set(); // { a, b }
-  const stats = { registrations: 0, pongs: 0, streams: 0, binaryFrames: 0 };
+  const stats = { registrations: 0, pongs: 0, streams: 0, binaryFrames: 0, receivedAuths: [] };
 
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
@@ -221,6 +221,7 @@ async function startTestRelay(undo, { token = null, basePath = '', heartbeatMs =
             ws.sendText({ type: 'error', code: 'bad-request', message: 'invalid register' });
             return ws.close(4000);
           }
+          stats.receivedAuths.push(msg.auth);
           const pubBuf = Buffer.from(msg.publicKey, 'base64url');
           if (pubBuf.length !== 32) {
             ws.sendText({ type: 'error', code: 'bad-request', message: 'invalid key' });
@@ -821,4 +822,59 @@ test('relay: CLI pair, join, relay and devices commands talk to running host and
   const devTextOut = await runCli(['devices', '--data', a.root]);
   assert.match(devTextOut.stdout, /cli-beta/);
   assert.match(devTextOut.stdout, /online \(relay\)/);
+});
+
+test('relay: changing or clearing relay URL automatically clears prior token unless replaced', TIMEOUT, async t => {
+  const undo = cleanup(t);
+  const relayA = await startTestRelay(undo, { token: 'secret-relay-a' });
+  const relayB = await startTestRelay(undo, { token: null });
+  const host = await startHost(undo, { name: 'token-fence' });
+
+  // Configure Relay A with token and connect via pair().
+  const init = await host.post({ action: 'relay', enabled: true, url: relayA.url, token: 'secret-relay-a' });
+  assert.equal(init.status, 200);
+  assert.equal(init.relay.hasToken, true);
+  const paired = await host.post({ action: 'pair' });
+  assert.equal(paired.relay.status, 'connected');
+  assert.deepEqual(relayA.stats.receivedAuths, ['secret-relay-a']);
+
+  // Saving the same canonical URL (trailing slash) without a token preserves the existing token.
+  const sameUrl = await host.post({ action: 'relay', enabled: true, url: `${relayA.url}/` });
+  assert.equal(sameUrl.status, 200);
+  assert.equal(sameUrl.relay.hasToken, true);
+  assert.equal(JSON.parse(readFileSync(join(host.root, 'gateway', 'identity.json'), 'utf8')).relay.token, 'secret-relay-a');
+
+  // Switching URL to Relay B without supplying a token MUST clear the token so secret-relay-a is never sent to B.
+  const switched = await host.post({ action: 'relay', enabled: true, url: relayB.url });
+  assert.equal(switched.status, 200);
+  assert.equal(switched.relay.url, relayB.url);
+  assert.equal(switched.relay.hasToken, false);
+  assert.equal(JSON.parse(readFileSync(join(host.root, 'gateway', 'identity.json'), 'utf8')).relay.token, null);
+  await until(async () => (await host.state()).relay.status === 'connected');
+  assert.ok(relayB.stats.receivedAuths.length >= 1);
+  assert.equal(relayB.stats.receivedAuths.includes('secret-relay-a'), false, 'token for Relay A must never be sent to Relay B');
+  assert.equal(relayB.stats.receivedAuths.at(-1), undefined);
+
+  // Switching URL WITH a new replacement token persists and uses the new token.
+  const replaced = await host.post({ action: 'relay', enabled: true, url: relayA.url, token: 'secret-relay-a' });
+  assert.equal(replaced.status, 200);
+  assert.equal(replaced.relay.hasToken, true);
+  await until(async () => (await host.state()).relay.status === 'connected');
+
+  // Clearing URL without passing token clears both enabled and stored token.
+  const cleared = await host.post({ action: 'relay', url: null });
+  assert.equal(cleared.status, 200);
+  assert.deepEqual([cleared.relay.enabled, cleared.relay.url, cleared.relay.hasToken], [false, null, false]);
+  assert.equal(JSON.parse(readFileSync(join(host.root, 'gateway', 'identity.json'), 'utf8')).relay.token, null);
+
+  // Env-provided DSH_GO_RELAY_TOKEN for Relay A must also NOT leak to Relay B when URL is overridden.
+  const envHost = await startHost(undo, {
+    name: 'env-token-fence',
+    gateway: { env: { DSH_GO_RELAY_URL: relayA.url, DSH_GO_RELAY_TOKEN: 'secret-relay-a' } },
+  });
+  await envHost.post({ action: 'pair' });
+  const envSwitched = await envHost.post({ action: 'relay', enabled: true, url: relayB.url });
+  assert.equal(envSwitched.relay.hasToken, false);
+  await until(async () => (await envHost.state()).relay.status === 'connected');
+  assert.equal(relayB.stats.receivedAuths.includes('secret-relay-a'), false);
 });

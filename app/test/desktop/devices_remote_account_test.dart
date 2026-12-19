@@ -3,6 +3,8 @@
 // + inline 2FA, signed-in host online status, multi-host concurrent sibling Hive
 // join/disconnect, hostOnly mode, logout, and older-host null tolerance.
 
+import 'dart:async';
+
 import 'package:dsh_app/desktop/this_computer.dart';
 import 'package:dsh_app/desktop/ui/devices_page.dart';
 import 'package:dsh_app/state/hosts_state.dart' show urlOpenerProvider;
@@ -35,10 +37,13 @@ class _RemoteFakeComputer extends FakeComputer {
       ],
       supportsPairing: true,
     ),
+    this.onProviders,
     this.onPasswordLogin,
   });
 
   ({List<RemoteAccountProvider> providers, bool supportsPairing}) providersResult;
+  final Future<({List<RemoteAccountProvider> providers, bool supportsPairing})> Function(String? serverUrl)?
+  onProviders;
   final Future<RemotePasswordLoginResult> Function(String email, String password, {String? serverUrl})?
   onPasswordLogin;
 
@@ -55,6 +60,7 @@ class _RemoteFakeComputer extends FakeComputer {
     String? serverUrl,
   }) async {
     remoteCalls.add('providers:${serverUrl ?? ''}');
+    if (onProviders != null) return onProviders!(serverUrl);
     return providersResult;
   }
 
@@ -342,6 +348,8 @@ void main() {
     expect(fake.remoteCalls, contains('oauth-start:github'));
     expect(opened, [Uri.parse('https://dsh.r2049.cn/oauth/github/start')]);
     expect(find.byKey(const ValueKey('devices-remote-oauth-waiting')), findsOneWidget);
+    // Collapse toggle is hidden while OAuth is active (cancel button owns dismissal).
+    expect(find.byKey(const ValueKey('devices-remote-expand')), findsNothing);
 
     await tester.ensureVisible(find.byKey(const ValueKey('devices-remote-oauth-reopen')));
     await tester.tap(find.byKey(const ValueKey('devices-remote-oauth-reopen')));
@@ -353,12 +361,14 @@ void main() {
     await _settle(tester);
     expect(fake.remoteCalls, contains('oauth-cancel'));
     expect(find.byKey(const ValueKey('devices-remote-oauth-waiting')), findsNothing);
+    expect(find.byKey(const ValueKey('devices-remote-expand')), findsOneWidget);
 
     // Start dsh-pairing-v1 phone QR pairing -> shows QR, fingerprint, claimed mobile, 8-digit code confirm.
     await tester.ensureVisible(find.byKey(const ValueKey('devices-remote-pair-start')));
     await tester.tap(find.byKey(const ValueKey('devices-remote-pair-start')));
     await _settle(tester);
     expect(find.byKey(const ValueKey('devices-remote-pairing-active')), findsOneWidget);
+    expect(find.byKey(const ValueKey('devices-remote-expand')), findsNothing);
     expect(
       find.descendant(of: find.byKey(const ValueKey('devices-remote-pairing-active')), matching: find.byType(QrCodeView)),
       findsOneWidget,
@@ -529,6 +539,58 @@ void main() {
     await _settle(tester);
     expect(fake.remoteCalls, contains('logout'));
     expect(find.byKey(const ValueKey('devices-remote-expand')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('applying a custom server while initial providers request is in flight discards stale response', (
+    tester,
+  ) async {
+    useDesktop(tester, const Size(1100, 920));
+    mockClipboard(tester);
+
+    final slowDefault = Completer<({List<RemoteAccountProvider> providers, bool supportsPairing})>();
+    final fake = _RemoteFakeComputer(
+      ThisComputer(
+        phase: ThisComputerPhase.ready,
+        gateway: sampleGateway(pairing: samplePairing()),
+        remoteAccount: const RemoteAccountState(serverUrl: 'https://dsh.r2049.cn', signedIn: false),
+      ),
+      onProviders: (serverUrl) {
+        if (serverUrl == 'https://dsh.r2049.cn') return slowDefault.future;
+        return Future.value((
+          providers: const [RemoteAccountProvider(id: 'gitlab', displayName: 'GitLab', supportsQrLogin: true)],
+          supportsPairing: false,
+        ));
+      },
+    );
+
+    await tester.pumpWidget(_harness(fake));
+    await _settle(tester);
+
+    // Expand starts slow request for default server.
+    await tester.ensureVisible(find.byKey(const ValueKey('devices-remote-expand')));
+    await tester.tap(find.byKey(const ValueKey('devices-remote-expand')));
+    await _settle(tester);
+    expect(fake.remoteCalls, contains('providers:https://dsh.r2049.cn'));
+
+    // Apply custom server while default providers request is still pending.
+    await tester.enterText(find.byKey(const ValueKey('devices-remote-server-input')), 'https://custom.example.com');
+    await tester.ensureVisible(find.byKey(const ValueKey('devices-remote-server-apply')));
+    await tester.tap(find.byKey(const ValueKey('devices-remote-server-apply')));
+    await _settle(tester);
+    expect(fake.remoteCalls, contains('providers:https://custom.example.com'));
+    expect(find.byKey(const ValueKey('devices-remote-oauth-gitlab')), findsOneWidget);
+    expect(find.byKey(const ValueKey('devices-remote-pair-start')), findsNothing);
+
+    // Stale default response arrives later and must be ignored.
+    slowDefault.complete((
+      providers: const [RemoteAccountProvider(id: 'github', displayName: 'GitHub', supportsQrLogin: true)],
+      supportsPairing: true,
+    ));
+    await _settle(tester);
+    expect(find.byKey(const ValueKey('devices-remote-oauth-gitlab')), findsOneWidget);
+    expect(find.byKey(const ValueKey('devices-remote-oauth-github')), findsNothing);
+    expect(find.byKey(const ValueKey('devices-remote-pair-start')), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

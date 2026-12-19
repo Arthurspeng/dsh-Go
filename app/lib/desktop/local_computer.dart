@@ -350,6 +350,7 @@ class LocalComputerController extends ThisComputerController {
   DshConnection? _connection;
   void Function()? _cancelWatch;
   StreamSubscription<RemoteAccountState>? _remoteSub;
+  Timer? _remoteRetry;
   RemoteAccountState? _remoteAccount;
   AgentHostPlace? _place;
   Completer<AgentHostPlace> _placed = Completer<AgentHostPlace>();
@@ -360,8 +361,7 @@ class LocalComputerController extends ThisComputerController {
       _round++;
       _cancelWatch?.call();
       _cancelWatch = null;
-      unawaited(_remoteSub?.cancel());
-      _remoteSub = null;
+      _stopRemoteWatch();
       _connection?.close();
     });
     unawaited(_run(++_round));
@@ -379,6 +379,14 @@ class LocalComputerController extends ThisComputerController {
 
   bool _current(int round) => ref.mounted && _stopping == null && round == _round;
 
+  void _stopRemoteWatch({bool clearAccount = false}) {
+    _remoteRetry?.cancel();
+    _remoteRetry = null;
+    unawaited(_remoteSub?.cancel());
+    _remoteSub = null;
+    if (clearAccount) _remoteAccount = null;
+  }
+
   /// Stops watching and shuts down this computer's host so quitting leaves no orphan process behind.
   Future<void> stopForQuit() => _stopping ??= _stopForQuit();
 
@@ -386,9 +394,7 @@ class LocalComputerController extends ThisComputerController {
     _round++;
     _cancelWatch?.call();
     _cancelWatch = null;
-    unawaited(_remoteSub?.cancel());
-    _remoteSub = null;
-    _remoteAccount = null;
+    _stopRemoteWatch(clearAccount: true);
     _place = null;
     _connection?.close();
     _connection = null;
@@ -402,21 +408,36 @@ class LocalComputerController extends ThisComputerController {
     if (_stopping != null) return Future.value();
     _cancelWatch?.call();
     _cancelWatch = null;
-    unawaited(_remoteSub?.cancel());
-    _remoteSub = null;
-    _remoteAccount = null;
+    _stopRemoteWatch(clearAccount: true);
     state = const ThisComputer();
     return _run(++_round);
   }
 
-  void _startRemoteWatch(DshConnection connection, int round, int epoch) {
-    unawaited(_remoteSub?.cancel());
-    _remoteSub = null;
-    _remoteAccount = null;
+  void _startRemoteWatch(DshConnection connection, int round, int epoch, {int retryAttempt = 0}) {
+    _stopRemoteWatch(clearAccount: retryAttempt == 0);
+    var attempt = retryAttempt;
+
+    void scheduleRetry() {
+      if (!_current(round) || !identical(_connection, connection)) return;
+      final configured = ref.read(localComputerRetryProvider);
+      final base = configured <= Duration.zero ? const Duration(milliseconds: 20) : configured;
+      final factor = 1 << attempt.clamp(0, 3);
+      final rawDelay = base * factor;
+      const maxDelay = Duration(seconds: 30);
+      final delay = rawDelay > maxDelay ? maxDelay : rawDelay;
+      _remoteRetry?.cancel();
+      _remoteRetry = Timer(delay, () {
+        _remoteRetry = null;
+        if (!_current(round) || !identical(_connection, connection)) return;
+        _startRemoteWatch(connection, round, epoch, retryAttempt: attempt + 1);
+      });
+    }
+
     late StreamSubscription<RemoteAccountState> sub;
     sub = connection.watchRemoteAccount().listen(
       (next) {
-        if (!_current(round) || !identical(_remoteSub, sub)) return;
+        if (!_current(round) || !identical(_remoteSub, sub) || !identical(_connection, connection)) return;
+        attempt = 0;
         _remoteAccount = next;
         if (state.phase == ThisComputerPhase.ready) {
           state = ThisComputer(
@@ -429,15 +450,18 @@ class LocalComputerController extends ThisComputerController {
       },
       onError: (Object error) {
         // Older hosts without `/dsh-go/v1/remote-account` return 404: leave remoteAccount null cleanly.
-        if (identical(_remoteSub, sub)) {
-          _remoteSub = null;
-          if (error is DshHttpException && error.statusCode == 404) {
-            _remoteAccount = null;
-          }
+        if (!identical(_remoteSub, sub)) return;
+        _remoteSub = null;
+        if (error is DshHttpException && error.statusCode == 404) {
+          _remoteAccount = null;
+          return;
         }
+        scheduleRetry();
       },
       onDone: () {
-        if (identical(_remoteSub, sub)) _remoteSub = null;
+        if (!identical(_remoteSub, sub)) return;
+        _remoteSub = null;
+        scheduleRetry();
       },
       cancelOnError: true,
     );
@@ -452,6 +476,8 @@ class LocalComputerController extends ThisComputerController {
         if (!_current(round)) return;
         _cancelWatch?.call();
         _cancelWatch = null;
+        _remoteRetry?.cancel();
+        _remoteRetry = null;
         await _remoteSub?.cancel();
         _remoteSub = null;
         _connection?.close();
@@ -493,8 +519,7 @@ class LocalComputerController extends ThisComputerController {
       }
       // The host went away or the watch ended: look for it again, which starts it when it is gone.
       if (!_current(round)) return;
-      unawaited(_remoteSub?.cancel());
-      _remoteSub = null;
+      _stopRemoteWatch();
       _place = null;
       _connection?.close();
       _connection = null;
@@ -520,8 +545,8 @@ class LocalComputerController extends ThisComputerController {
   Future<void> _remoteDo(String action, {Map<String, Object?> params = const {}}) async {
     final connection = _connection ?? (throw StateError('the host is not up'));
     final next = await connection.remoteAccountDo(action, params: params);
-    _remoteAccount = next;
     if (ref.mounted && _connection == connection) {
+      _remoteAccount = next;
       state = ThisComputer(
         phase: state.phase,
         gateway: state.gateway,
@@ -601,8 +626,8 @@ class LocalComputerController extends ThisComputerController {
     final connection = _connection ?? (throw StateError('the host is not up'));
     final result = await connection.remoteAccountLoginPassword(email, password, serverUrl: serverUrl);
     if (result case RemotePasswordSignedIn(:final state)) {
-      _remoteAccount = state;
       if (ref.mounted && _connection == connection) {
+        _remoteAccount = state;
         this.state = ThisComputer(
           phase: this.state.phase,
           gateway: this.state.gateway,

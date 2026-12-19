@@ -278,5 +278,6 @@
   "desktopSshTitle": "SSH 主机",
   "desktopSshHint": "直连自有服务器，无需中继，也可免装 DSH",
   "desktopSshLeaveHive": "移出蜂巢",
-  "desktopSshHiveEnabled": "已启用蜂巢"
+  "desktopSshHiveEnabled": "已启用蜂巢",
+  "desktopSshHiveUnverified": "待验证指纹"
 }

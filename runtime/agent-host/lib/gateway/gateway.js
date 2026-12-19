@@ -459,7 +459,8 @@ export class Gateway extends EventEmitter {
   configureRelay({ enabled, url, token } = {}) {
     const cur = this.#relayConfig();
     const saved = this.#identity.relay ?? { enabled: false, url: null, token: null };
-    let nextUrl = cur.url;
+    const prevUrl = cur.url;
+    let nextUrl = prevUrl;
     if (url !== undefined) {
       if (url === null || url === '') nextUrl = null;
       else {
@@ -467,11 +468,15 @@ export class Gateway extends EventEmitter {
         catch (failure) { throw new GatewayError('bad-request', failure.message); }
       }
     }
+    const urlChangedOrCleared = nextUrl !== prevUrl || !nextUrl;
     let nextToken = saved.token ?? null;
     if (token !== undefined) {
       if (token === null || token === '') nextToken = null;
       else if (typeof token === 'string') nextToken = token;
       else throw new GatewayError('bad-request', 'relay token must be a string');
+    } else if (urlChangedOrCleared) {
+      // Never carry a relay token across relay servers or leave it dangling after clearing the URL.
+      nextToken = null;
     }
     let nextEnabled;
     if (enabled !== undefined) {
@@ -482,7 +487,7 @@ export class Gateway extends EventEmitter {
       nextEnabled = nextUrl ? cur.enabled : false;
     }
     if (url !== undefined) this.#relayRuntime.url = true;
-    if (token !== undefined) this.#relayRuntime.token = true;
+    if (token !== undefined || urlChangedOrCleared) this.#relayRuntime.token = true;
     if (enabled !== undefined || url === null || url === '') this.#relayRuntime.enabled = true;
     this.#identity.relay = { enabled: nextEnabled, url: nextUrl, token: nextToken };
     this.#saveIdentity();

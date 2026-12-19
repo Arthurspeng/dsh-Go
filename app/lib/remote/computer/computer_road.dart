@@ -40,6 +40,10 @@ abstract interface class ComputerRoad {
   /// Cuts what runs over the way to DSH now, leaving the agent host untouched.
   void dropDsh();
 
+  /// Called once the link has finished initial setup (agent ping, DSH probe/start, login)
+  /// and entered `connected`, so background transport upgrades never drop in-flight setup calls.
+  void onConnected() {}
+
   Future<void> close();
 }
 
@@ -68,6 +72,9 @@ class LoopbackRoad implements ComputerRoad {
   void dropDsh() {}
 
   @override
+  void onConnected() {}
+
+  @override
   Future<void> close() async {}
 
   static Uri _loopback(int port) => Uri(scheme: 'http', host: '127.0.0.1', port: port);
@@ -91,6 +98,7 @@ class GatewayRoad implements ComputerRoad {
 
   GatewaySession? _session;
   GatewayPath? _path;
+  GatewaySession? _pendingUpgrade;
   GatewaySession? _upgradingFrom;
   Future<void>? _upgradeInFlight;
   GatewayException? _deferredBreak;
@@ -110,6 +118,7 @@ class GatewayRoad implements ComputerRoad {
     }
     _session = session;
     _path = session.initialPath;
+    _pendingUpgrade = null;
     _upgradingFrom = null;
     _upgradeInFlight = null;
     _deferredBreak = null;
@@ -117,18 +126,30 @@ class GatewayRoad implements ComputerRoad {
     if (!_ready.isCompleted) _ready.complete(session);
     _watchSession(session);
     final forwarder = _agents ??= await LocalForwarder.bind(() => _open('agents'));
+    if (_closed || !identical(_session, session) || session.closed) {
+      throw const GatewayException('closed');
+    }
     final canUpgrade =
         upgradeToP2p != null &&
         session.host.supportsP2p &&
         session.initialPath != GatewayPath.lan &&
         session.initialPath != GatewayPath.p2p;
     if (canUpgrade) {
-      unawaited(_runUpgradeToP2p(session));
+      _pendingUpgrade = session;
     }
     return AgentsAddress(
       uri: Uri(scheme: 'http', host: '127.0.0.1', port: forwarder.port),
       token: session.host.token,
     );
+  }
+
+  @override
+  void onConnected() {
+    final session = _pendingUpgrade;
+    if (session == null) return;
+    _pendingUpgrade = null;
+    if (_closed || !identical(_session, session) || session.closed) return;
+    unawaited(_runUpgradeToP2p(session));
   }
 
   @override
@@ -177,11 +198,11 @@ class GatewayRoad implements ComputerRoad {
       _session = p2pSession;
       _path = GatewayPath.p2p;
       _watchSession(p2pSession);
-      onPath?.call(GatewayPath.p2p);
       // Drop relay-backed forwarded sockets right after swapping so long-lived streams
       // (mux / hive) reconnect over the same local port onto p2pSession immediately.
       dropAgents();
       dropDsh();
+      onPath?.call(GatewayPath.p2p);
       unawaited(relaySession.close().catchError((Object _) {}));
       return;
     }
@@ -208,6 +229,7 @@ class GatewayRoad implements ComputerRoad {
     if (!identical(_session, session) || _closed) return;
     _session = null;
     _path = null;
+    _pendingUpgrade = null;
     _ready = Completer<GatewaySession>();
     dropAgents();
     dropDsh();
@@ -233,6 +255,7 @@ class GatewayRoad implements ComputerRoad {
     final session = _session;
     _session = null;
     _path = null;
+    _pendingUpgrade = null;
     _upgradingFrom = null;
     _upgradeInFlight = null;
     _deferredBreak = null;

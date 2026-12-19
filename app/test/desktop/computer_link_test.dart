@@ -94,6 +94,9 @@ class _Road implements ComputerRoad {
   void dropDsh() => dshDrops++;
 
   @override
+  void onConnected() {}
+
+  @override
   Future<void> close() async => closed = true;
 }
 

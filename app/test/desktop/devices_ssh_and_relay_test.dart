@@ -232,4 +232,75 @@ void main() {
     expect(tester.widget<SshHostFormPage>(find.byType(SshHostFormPage)).existing?.id, 'ssh-gpu');
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('unpinned SSH host with joinHive=true never auto-dials and prompts TOFU verification to join Hive', (
+    tester,
+  ) async {
+    useDesktop(tester, const Size(1200, 1080));
+    mockClipboard(tester);
+
+    const unpinnedJoinHive = SshHostConfig(
+      id: 'ssh-unverified',
+      name: '新节点',
+      host: 'new.internal',
+      user: 'ops',
+      dshMode: SshDshMode.none,
+      joinHive: true,
+    );
+
+    SharedPreferences.setMockInitialValues({
+      HostsController.prefsKey: jsonEncode([unpinnedJoinHive.toJson()]),
+    });
+
+    final watchedHosts = <HostRef>{};
+    final server = FakeSshServer();
+    final secrets = MemorySecretStore({SshSecrets.passwordKey(unpinnedJoinHive.id): 'pw'});
+    final fake = FakeComputer(
+      ThisComputer(
+        phase: ThisComputerPhase.ready,
+        gateway: sampleGateway(pairing: samplePairing(), relay: const GatewayRelayState()),
+        remoteAccount: const RemoteAccountState(serverUrl: 'https://dsh.r2049.cn', signedIn: false),
+      ),
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          ...desktopOverrides(fake: fake),
+          secretStoreProvider.overrideWithValue(secrets),
+          sshTransportFactoryProvider.overrideWithValue(server.connect),
+          hostLinkStatusProvider.overrideWith((ref, host) {
+            watchedHosts.add(host);
+            return Stream.value(HostLinkStatus.idle);
+          }),
+        ],
+        child: testApp(const DevicesPage()),
+      ),
+    );
+    await _settle(tester);
+
+    final container = ProviderScope.containerOf(tester.element(find.byType(DevicesPage)));
+
+    // Unpinned joinHive=true host must NOT auto-dial or watch live link status.
+    expect(watchedHosts, isNot(contains(const HostRef.ssh('ssh-unverified'))));
+    expect(find.text('ops@new.internal · 仅 Agent · 待验证指纹'), findsOneWidget);
+    expect(find.textContaining('已启用蜂巢'), findsNothing);
+    expect(find.widgetWithText(FilledButton, '加入蜂巢'), findsOneWidget);
+    expect(find.widgetWithText(TextButton, '移出蜂巢'), findsNothing);
+
+    // Tapping "加入蜂巢" runs TOFU verification; accepting pins fingerprint and activates Hive.
+    await tester.ensureVisible(find.byKey(const ValueKey('devices-ssh-hive-ssh-unverified')));
+    await tester.tap(find.byKey(const ValueKey('devices-ssh-hive-ssh-unverified')));
+    await _settle(tester);
+    expect(find.text('信任这台主机？'), findsOneWidget);
+    await tester.tap(find.text('信任并连接'));
+    await _settle(tester);
+
+    expect(container.read(hostsProvider).sshById('ssh-unverified')!.hostKeyFingerprint, server.hostKey.fingerprint);
+    expect(container.read(hostsProvider).sshById('ssh-unverified')!.joinHive, isTrue);
+    expect(watchedHosts, contains(const HostRef.ssh('ssh-unverified')));
+    expect(find.text('ops@new.internal · 仅 Agent · 已启用蜂巢'), findsOneWidget);
+    expect(find.widgetWithText(TextButton, '移出蜂巢'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }

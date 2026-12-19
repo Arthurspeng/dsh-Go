@@ -104,13 +104,15 @@ class HostKeyDialog extends StatelessWidget {
 Future<bool> ensureSshHostKeyPinned(BuildContext context, WidgetRef ref, SshHostConfig config) async {
   if (config.hostKeyFingerprint != null && config.hostKeyFingerprint!.isNotEmpty) return true;
   final l10n = context.l10n;
+  final hosts = ref.read(hostsProvider.notifier);
+  final transportFactory = ref.read(sshTransportFactoryProvider);
   final messenger = ScaffoldMessenger.maybeOf(context);
   final navigator = Navigator.of(context);
   showAppDialog<void>(context: context, barrierDismissible: false, builder: (_) => const _Fetching());
   PresentedHostKey? key;
   String? error;
   try {
-    key = await fetchHostKey(config, transportFactory: ref.read(sshTransportFactoryProvider));
+    key = await fetchHostKey(config, transportFactory: transportFactory);
   } on HostLinkError catch (e) {
     error = e.message;
   } catch (_) {
@@ -119,13 +121,15 @@ Future<bool> ensureSshHostKeyPinned(BuildContext context, WidgetRef ref, SshHost
     if (navigator.mounted) navigator.pop();
   }
   if (key == null) {
-    messenger?.showSnackBar(SnackBar(content: Text(error ?? l10n.remoteErrReadFingerprint)));
+    if (context.mounted) {
+      messenger?.showSnackBar(SnackBar(content: Text(error ?? l10n.remoteErrReadFingerprint)));
+    }
     return false;
   }
   if (!context.mounted) return false;
   final ok = await confirmHostKey(context, HostKeyPrompt(hostName: config.name, address: config.address, key: key));
   if (!ok) return false;
-  await ref.read(hostsProvider.notifier).pinHostKey(config.id, key);
+  await hosts.pinHostKey(config.id, key);
   return true;
 }
 

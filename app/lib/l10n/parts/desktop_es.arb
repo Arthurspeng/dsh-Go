@@ -187,5 +187,6 @@
   "desktopSshTitle": "Hosts SSH",
   "desktopSshHint": "Conecta directo a tus servidores — sin relé y sin instalar DSH",
   "desktopSshLeaveHive": "Salir de Colmena",
-  "desktopSshHiveEnabled": "Colmena activa"
+  "desktopSshHiveEnabled": "Colmena activa",
+  "desktopSshHiveUnverified": "Huella sin verificar"
 }

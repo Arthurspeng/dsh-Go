@@ -243,5 +243,6 @@
   "desktopSshTitle": "SSH hosts",
   "desktopSshHint": "Connect directly to your own servers — no relay or DSH required",
   "desktopSshLeaveHive": "Leave Hive",
-  "desktopSshHiveEnabled": "Hive enabled"
+  "desktopSshHiveEnabled": "Hive enabled",
+  "desktopSshHiveUnverified": "Fingerprint unverified"
 }

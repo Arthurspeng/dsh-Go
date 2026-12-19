@@ -565,6 +565,7 @@ export class RemoteManager extends EventEmitter {
       mobileName: null,
       expiresAt: session.expiresAt,
       pendingConfirm: null,
+      commitPromise: null,
       abort: ac,
     };
     this.#managerError = null;
@@ -574,6 +575,7 @@ export class RemoteManager extends EventEmitter {
   }
 
   async #commitPairingResult(entry, body) {
+    if (entry.commitPromise) return entry.commitPromise;
     const creds = body?.credentials;
     if (!creds || typeof creds !== 'object') {
       throw new RemoteApiError('PAIRING_FAILED', 'Completed pairing carried no credentials.');
@@ -591,27 +593,32 @@ export class RemoteManager extends EventEmitter {
     this.#stopHostTunnel();
     this.#peerPool.disconnect();
 
-    let clientTokens = null;
-    let hostOnly = restricted;
-    if (!hostOnly) {
-      try {
-        clientTokens = await this.#api.registerOwnedRole(tokens.accessToken, this.#clientDescriptor());
-      } catch {
-        hostOnly = true;
+    const commit = (async () => {
+      let clientTokens = null;
+      let hostOnly = restricted;
+      if (!hostOnly) {
+        try {
+          clientTokens = await this.#api.registerOwnedRole(tokens.accessToken, this.#clientDescriptor());
+        } catch {
+          hostOnly = true;
+        }
       }
-    }
+      if (this.#closed) return;
 
-    this.#store.signedIn = true;
-    this.#store.account = account;
-    this.#store.provider = 'pairing';
-    this.#store.hostOnly = hostOnly;
-    this.#store.host.tokens = tokens;
-    this.#store.client.tokens = clientTokens;
-    this.#managerError = null;
-    this.#hosts = [];
-    this.#saveStore();
-    this.#startHostTunnel();
-    this.#changedSoon();
+      this.#store.signedIn = true;
+      this.#store.account = account;
+      this.#store.provider = 'pairing';
+      this.#store.hostOnly = hostOnly;
+      this.#store.host.tokens = tokens;
+      this.#store.client.tokens = clientTokens;
+      this.#managerError = null;
+      this.#hosts = [];
+      this.#saveStore();
+      this.#startHostTunnel();
+      this.#changedSoon();
+    })();
+    entry.commitPromise = commit;
+    return commit;
   }
 
   async #applyPairingStatus(entry, body) {
@@ -684,12 +691,20 @@ export class RemoteManager extends EventEmitter {
       clean,
       entry.pendingConfirm.submissionId,
     );
+    if (this.#closed || this.#pairing !== entry || entry.abort.signal.aborted) {
+      if (entry.commitPromise) await entry.commitPromise.catch(() => {});
+      return this.state();
+    }
     if (res && typeof res === 'object') {
       await this.#applyPairingStatus(entry, res);
-      if (this.#pairing === entry && entry.status !== 'completed') {
+      if (!this.#closed && this.#pairing === entry && !entry.abort.signal.aborted && entry.status !== 'completed') {
         try {
           const polled = await this.#api.pollPairingStatus(entry.session, entry.hostKey.privateKey);
-          await this.#applyPairingStatus(entry, polled);
+          if (!this.#closed && this.#pairing === entry && !entry.abort.signal.aborted) {
+            await this.#applyPairingStatus(entry, polled);
+          } else if (entry.commitPromise) {
+            await entry.commitPromise.catch(() => {});
+          }
         } catch { /* background poll continues */ }
       }
     }
@@ -782,14 +797,23 @@ export class RemoteManager extends EventEmitter {
       throw new RemoteApiError('INVALID_ARGUMENT', 'Cannot connect to this host itself.');
     }
     const pinned = this.#store.pins[hostId]?.identityKey ?? null;
+    const expectedServer = this.#store.serverUrl;
+    const expectedAccount = this.#store.account;
+    const expectedClientId = this.#store.client.deviceId;
     await this.#peerPool.connect({
       api: this.#api,
-      clientIdentity: { deviceId: this.#store.client.deviceId, ...this.#clientKey() },
+      clientIdentity: { deviceId: expectedClientId, ...this.#clientKey() },
       getClientAccessToken: force => this.#getRoleAccessToken('client', force),
       hub: this.#hub,
       hostId,
       pinnedKey: pinned,
       onPin: (id, identityKey, name) => {
+        if (this.#closed || !this.#store.signedIn
+          || this.#store.serverUrl !== expectedServer
+          || this.#store.account !== expectedAccount
+          || this.#store.client.deviceId !== expectedClientId) {
+          return;
+        }
         this.#store.pins[id] = { identityKey, name: name || '', pinnedAt: Date.now() };
         this.#saveStore();
       },

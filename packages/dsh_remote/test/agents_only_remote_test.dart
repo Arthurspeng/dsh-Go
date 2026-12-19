@@ -148,7 +148,9 @@ void main() {
 
     final sawHostAndRoom = Completer<HiveHostView>();
     final sub = hive.changes.listen((view) {
-      if (view.id == 'gw-agents-only-1' && view.rooms.containsKey('room-1') && !sawHostAndRoom.isCompleted) {
+      if (view.id == 'gw-agents-only-1' &&
+          (view.rooms['room-1']?.all.isNotEmpty ?? false) &&
+          !sawHostAndRoom.isCompleted) {
         sawHostAndRoom.complete(view);
       }
     });

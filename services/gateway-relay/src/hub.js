@@ -241,7 +241,7 @@ export class RelayHub {
         keyHash: target,
         ticket,
         dialerWs: ws,
-        expiresAt: Date.now() + this.#ticketTtlMs,
+        expiresAt: this.#now() + this.#ticketTtlMs,
         timer,
         onAttached: (attachedPair) => {
           pair = attachedPair;
@@ -284,7 +284,7 @@ export class RelayHub {
       if (!pending) {
         return fail(ws, 'invalid-ticket', 'invalid or expired ticket', 4001);
       }
-      if (Date.now() > pending.expiresAt) {
+      if (this.#now() > pending.expiresAt) {
         this.#cancelPending(pending.streamId, 'host did not answer');
         return fail(ws, 'invalid-ticket', 'ticket expired', 4001);
       }

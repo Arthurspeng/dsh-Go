@@ -108,11 +108,11 @@ class UnifiedComputerLink implements HostLink, NetworkInspectableHostLink {
 
   void _onPrimaryStatus(HostLinkStatus next) {
     if (_closed || _usingFallback) return;
-    // While our own open/recovery loop owns the attempt, suppress terminal
-    // `failed` from primary so the UI does not flash red before fallback/backoff.
+    // While our own open/recovery loop owns the attempt, suppress `failed` (so the
+    // UI does not flash red before fallback/backoff) and `connected` (so `_publishClient`
+    // and `_emit(connected)` stay atomic and never expose a null/stale `currentClient`).
     if (_openingLoop) {
-      if (next.phase == HostLinkPhase.failed) return;
-      if (next.phase == HostLinkPhase.connecting || next.phase == HostLinkPhase.connected) {
+      if (next.phase == HostLinkPhase.connecting) {
         _emit(next);
       }
       return;
@@ -123,6 +123,10 @@ class UnifiedComputerLink implements HostLink, NetworkInspectableHostLink {
       _emit(HostLinkStatus(HostLinkPhase.reconnecting, attempt: 1, error: next.error));
       unawaited(_openFromFallbackThenRetry(next.error!).then((_) {}, onError: (_) {}));
       return;
+    }
+    if (next.phase == HostLinkPhase.connected) {
+      final live = primary.currentClient;
+      if (live != null) _publishClient(live, fallback: false);
     }
     _emit(next);
   }
@@ -246,7 +250,11 @@ class UnifiedComputerLink implements HostLink, NetworkInspectableHostLink {
 
     _fallbackStatuses = relayLink.statuses.listen((s) {
       if (_closed || !identical(_fallback, relayLink)) return;
-      if (_openingLoop && s.phase == HostLinkPhase.failed) return;
+      if (_openingLoop && (s.phase == HostLinkPhase.failed || s.phase == HostLinkPhase.connected)) return;
+      if (s.phase == HostLinkPhase.connected) {
+        final live = relayLink.currentClient;
+        if (live != null) _publishClient(live, fallback: true);
+      }
       _emit(s);
     });
     _fallbackClients = relayLink.clients.listen((client) {
@@ -295,6 +303,10 @@ class UnifiedComputerLink implements HostLink, NetworkInspectableHostLink {
   Future<void> _disposeFallback() async {
     final link = _fallback;
     _fallback = null;
+    if (_usingFallback) {
+      _client = null;
+      _usingFallback = false;
+    }
     await _fallbackStatuses?.cancel();
     _fallbackStatuses = null;
     await _fallbackClients?.cancel();

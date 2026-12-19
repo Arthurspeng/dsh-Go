@@ -16,6 +16,9 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { generateKey, NoiseSession } from '../agent-host/lib/gateway/noise.js';
 import { RtcChunkCodec } from '../agent-host/lib/gateway/p2p.js';
+import { Node } from '../agent-host/lib/hive/node.js';
+import { ClientHivePool, PeerHiveTunnel } from '../agent-host/lib/remote/client-hive.js';
+import { HostTunnel } from '../agent-host/lib/remote/host-tunnel.js';
 import {
   createControlFrame, createNoisePrologue, createRemoteMessage, decodeControlFrame,
   decodeRelayDataFrame, decodeRemoteMessage, DshfCodec, encodeControlFrame, encodeRelayDataFrame,
@@ -1648,4 +1651,570 @@ test('ClientHivePool falls back from { node, hiveOnly: true } to { node } on str
 
   // Even without server-side hiveOnly, local allowedFeed fence must reject private s/* opens!
   await until(() => receivedFrames.some(f => Array.isArray(f) && f[0] === 'data' && f[1] === 7 && f[2] === null));
+});
+
+async function unusedLoopbackPort() {
+  const probe = http.createServer();
+  await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
+  const { port } = probe.address();
+  await new Promise(resolve => probe.close(resolve));
+  return port;
+}
+
+test('PeerHiveTunnel emits zero unhandledRejection on unreachable WS, connect.rejected, and openWatch failure', TIMEOUT, async t => {
+  const undo = cleanup(t);
+  const unhandled = [];
+  const onUnhandled = err => unhandled.push(err);
+  process.on('unhandledRejection', onUnhandled);
+  undo(() => process.off('unhandledRejection', onUnhandled));
+
+  const clientIdentity = { deviceId: uuidV7(), ...generateKey() };
+  const hostKey = generateKey();
+  const hostId = uuidV7();
+  const hostPub = toBase64Url(hostKey.publicKey);
+  const hub = { node: new Node('local-node') };
+
+  // 1. Unreachable control WebSocket port
+  const closedPort = await unusedLoopbackPort();
+  const unreachableTunnel = new PeerHiveTunnel({
+    api: {
+      getDeviceDescriptor: async () => ({
+        deviceId: hostId, role: 'host', name: 'Down', identityKey: hostPub, online: true,
+      }),
+      discoverHostGateway: async () => `http://127.0.0.1:${closedPort}`,
+    },
+    clientIdentity,
+    getClientAccessToken: async () => 'tok-1',
+    hub,
+    hostId,
+    timeoutMs: 3000,
+  });
+  await assert.rejects(unreachableTunnel.connect(), { code: 'CONNECTION_FAILED' });
+
+  // 2. Server responds with connect.rejected after hello.ack
+  const rejectServer = http.createServer();
+  const rejectSockets = new Set();
+  rejectServer.on('upgrade', (req, socket, head) => {
+    const ws = acceptUpgrade(req, socket, head, { maxMessage: MAX_RELAY_FRAME_BYTES });
+    if (!ws) return;
+    rejectSockets.add(ws);
+    ws.once('close', () => rejectSockets.delete(ws));
+    ws.on('message', text => {
+      const frame = decodeControlFrame(text);
+      if (frame.type === 'hello') {
+        ws.send(encodeControlFrame(createControlFrame('hello.ack', {
+          protocol: 1, serverVersion: 'mock/1', connectionSessionId: uuidV7(),
+          heartbeatIntervalMs: 25_000, maxControlFrameBytes: MAX_CONTROL_FRAME_BYTES,
+          maxRelayFrameBytes: MAX_RELAY_FRAME_BYTES, capabilities: ['transport.relay'], webrtcEnabled: false,
+        })));
+      } else if (frame.type === 'connect.request') {
+        ws.send(encodeControlFrame(createControlFrame('connect.rejected', {
+          connectionId: uuidV7(), code: 'CONNECTION_REJECTED', message: 'Host refused peer',
+        })));
+      }
+    });
+  });
+  await new Promise(resolve => rejectServer.listen(0, '127.0.0.1', resolve));
+  undo(async () => {
+    for (const s of [...rejectSockets]) s.close(1001, 'bye');
+    await new Promise(resolve => rejectServer.close(resolve));
+  });
+  const rejectUrl = `http://127.0.0.1:${rejectServer.address().port}`;
+  const rejectedTunnel = new PeerHiveTunnel({
+    api: {
+      getDeviceDescriptor: async () => ({
+        deviceId: hostId, role: 'host', name: 'Rejecting', identityKey: hostPub, online: true,
+      }),
+      discoverHostGateway: async () => rejectUrl,
+    },
+    clientIdentity,
+    getClientAccessToken: async () => 'tok-1',
+    hub,
+    hostId,
+    timeoutMs: 3000,
+  });
+  await assert.rejects(rejectedTunnel.connect(), { code: 'CONNECTION_REJECTED' });
+
+  // 3. Handshake + describe succeed, then agentBackends/watch stream.open returns rpc.error
+  const watchFailServer = http.createServer();
+  const watchSockets = new Set();
+  watchFailServer.on('upgrade', (req, socket, head) => {
+    const ws = acceptUpgrade(req, socket, head, { maxMessage: MAX_RELAY_FRAME_BYTES });
+    if (!ws) return;
+    watchSockets.add(ws);
+    ws.once('close', () => watchSockets.delete(ws));
+    let connId = null;
+    let noise = null;
+    const dshfIn = new DshfCodec();
+    const dshfOut = new DshfCodec();
+    const sendCtrl = (type, payload) => ws.send(encodeControlFrame(createControlFrame(type, payload)));
+    const sendMsg = msg => {
+      for (const frag of dshfOut.encode(encodeRemoteMessage(msg))) {
+        const counter = noise.counters.sending;
+        const sealed = noise.encrypt(frag);
+        sendCtrl('relay', { connectionId: connId, targetDeviceId: clientIdentity.deviceId, counter, ciphertext: toBase64Url(sealed) });
+      }
+    };
+    ws.on('message', text => {
+      const frame = decodeControlFrame(text);
+      const p = frame.payload ?? {};
+      if (frame.type === 'hello') {
+        sendCtrl('hello.ack', {
+          protocol: 1, serverVersion: 'mock/1', connectionSessionId: uuidV7(),
+          heartbeatIntervalMs: 25_000, maxControlFrameBytes: MAX_CONTROL_FRAME_BYTES,
+          maxRelayFrameBytes: MAX_RELAY_FRAME_BYTES, capabilities: ['transport.relay'], webrtcEnabled: false,
+        });
+      } else if (frame.type === 'connect.request') {
+        connId = uuidV7();
+        noise = new NoiseSession({
+          initiator: false,
+          privateKey: hostKey.privateKey,
+          prologue: createNoisePrologue(connId, hostId, clientIdentity.deviceId),
+        });
+        sendCtrl('connect.accepted', { connectionId: connId });
+      } else if (frame.type === 'secure.handshake' && p.step === 1) {
+        noise.readHandshake(fromBase64Url(p.data));
+        sendCtrl('secure.handshake', {
+          connectionId: connId, targetDeviceId: clientIdentity.deviceId, step: 2,
+          data: toBase64Url(noise.writeHandshake(Buffer.alloc(0))),
+        });
+      } else if (frame.type === 'relay') {
+        const full = dshfIn.decode(noise.decrypt(fromBase64Url(p.ciphertext)));
+        if (!full) return;
+        const msg = decodeRemoteMessage(full);
+        if (msg.type !== 'rpc.request') return;
+        if (msg.payload.method === 'harness.transport.describe') {
+          sendMsg(createRemoteMessage('rpc.response', {
+            requestId: msg.id,
+            result: { capabilities: ['harness.remote.v3', 'agent.backends.v1'] },
+          }));
+        } else if (msg.payload.method === 'harness.remote.stream.open') {
+          sendMsg(createRemoteMessage('rpc.error', {
+            requestId: msg.id,
+            code: 'INTERNAL_ERROR',
+            message: 'watch stream refused',
+          }));
+        }
+      }
+    });
+  });
+  await new Promise(resolve => watchFailServer.listen(0, '127.0.0.1', resolve));
+  undo(async () => {
+    for (const s of [...watchSockets]) s.close(1001, 'bye');
+    await new Promise(resolve => watchFailServer.close(resolve));
+  });
+  const watchFailUrl = `http://127.0.0.1:${watchFailServer.address().port}`;
+  const watchFailTunnel = new PeerHiveTunnel({
+    api: {
+      getDeviceDescriptor: async () => ({
+        deviceId: hostId, role: 'host', name: 'WatchFail', identityKey: hostPub, online: true,
+      }),
+      discoverHostGateway: async () => watchFailUrl,
+    },
+    clientIdentity,
+    getClientAccessToken: async () => 'tok-1',
+    hub,
+    hostId,
+    timeoutMs: 3000,
+  });
+  await assert.rejects(watchFailTunnel.connect(), { code: 'INTERNAL_ERROR' });
+
+  await sleep(60);
+  assert.deepEqual(unhandled, [], `unexpected unhandled rejections: ${unhandled.map(e => e?.message ?? e)}`);
+});
+
+test('ClientHivePool.disconnect/close and RemoteManager.logout abort in-flight peer connect without leaking tunnels or pins', TIMEOUT, async t => {
+  const undo = cleanup(t);
+  const clientIdentity = { deviceId: uuidV7(), ...generateKey() };
+  const hostId = uuidV7();
+  const hostPub = toBase64Url(generateKey().publicKey);
+  const hub = { node: new Node('pool-node') };
+
+  // 1. disconnect(hostId) while getDeviceDescriptor is suspended
+  const pool1 = new ClientHivePool();
+  undo(() => pool1.close());
+  const descGate = Promise.withResolvers();
+  let pins1 = 0;
+  const connectP1 = pool1.connect({
+    api: {
+      getDeviceDescriptor: () => descGate.promise,
+      discoverHostGateway: async () => 'http://127.0.0.1:1',
+    },
+    clientIdentity,
+    getClientAccessToken: async () => 'tok',
+    hub,
+    hostId,
+    onPin: () => { pins1++; },
+  });
+  await sleep(10);
+  assert.equal(pool1.disconnect(hostId), true, 'disconnect must abort in-flight #connecting entry');
+  descGate.resolve({ deviceId: hostId, role: 'host', name: 'Peer', identityKey: hostPub, online: true });
+  await assert.rejects(connectP1, { code: 'TRANSPORT_CLOSED' });
+  assert.equal(pool1.has(hostId), false);
+  assert.deepEqual(pool1.connectedHostIds, []);
+  assert.equal(pins1, 0);
+
+  // 2. pool.close() while WS connect.request is held open
+  const holdServer = http.createServer();
+  const holdSockets = new Set();
+  const sawConnectReq = Promise.withResolvers();
+  holdServer.on('upgrade', (req, socket, head) => {
+    const ws = acceptUpgrade(req, socket, head, { maxMessage: MAX_RELAY_FRAME_BYTES });
+    if (!ws) return;
+    holdSockets.add(ws);
+    ws.once('close', () => holdSockets.delete(ws));
+    ws.on('message', text => {
+      const frame = decodeControlFrame(text);
+      if (frame.type === 'hello') {
+        ws.send(encodeControlFrame(createControlFrame('hello.ack', {
+          protocol: 1, serverVersion: 'mock/1', connectionSessionId: uuidV7(),
+          heartbeatIntervalMs: 25_000, maxControlFrameBytes: MAX_CONTROL_FRAME_BYTES,
+          maxRelayFrameBytes: MAX_RELAY_FRAME_BYTES, capabilities: ['transport.relay'], webrtcEnabled: false,
+        })));
+      } else if (frame.type === 'connect.request') {
+        sawConnectReq.resolve(ws);
+      }
+    });
+  });
+  await new Promise(resolve => holdServer.listen(0, '127.0.0.1', resolve));
+  undo(async () => {
+    for (const s of [...holdSockets]) s.close(1001, 'bye');
+    await new Promise(resolve => holdServer.close(resolve));
+  });
+  const holdUrl = `http://127.0.0.1:${holdServer.address().port}`;
+  const pool2 = new ClientHivePool();
+  let pins2 = 0;
+  const connectP2 = pool2.connect({
+    api: {
+      getDeviceDescriptor: async () => ({ deviceId: hostId, role: 'host', name: 'Held', identityKey: hostPub, online: true }),
+      discoverHostGateway: async () => holdUrl,
+    },
+    clientIdentity,
+    getClientAccessToken: async () => 'tok',
+    hub,
+    hostId,
+    onPin: () => { pins2++; },
+  });
+  await sawConnectReq.promise;
+  pool2.close();
+  await assert.rejects(connectP2, { code: 'TRANSPORT_CLOSED' });
+  assert.deepEqual(pool2.connectedHostIds, []);
+  assert.equal(pins2, 0);
+  await assert.rejects(pool2.connect({
+    api: { getDeviceDescriptor: async () => ({}), discoverHostGateway: async () => holdUrl },
+    clientIdentity,
+    getClientAccessToken: async () => 'tok',
+    hub,
+    hostId,
+  }), { code: 'TRANSPORT_CLOSED' });
+
+  // 3. RemoteManager.logout() while connectHost() is in-flight aborts connect & never writes pin
+  const mock = createMockRemoteServer();
+  await mock.start();
+  undo(() => mock.close());
+
+  const rootA = mkdtempSync(join(tmpdir(), 'agent-remote-abort-a-'));
+  const rootB = mkdtempSync(join(tmpdir(), 'agent-remote-abort-b-'));
+  undo(() => rmSync(rootA, { recursive: true, force: true }));
+  undo(() => rmSync(rootB, { recursive: true, force: true }));
+
+  const descStarted = Promise.withResolvers();
+  const descRelease = Promise.withResolvers();
+  let blockPeerLookup = false;
+  const interceptFetch = async (input, init) => {
+    const urlStr = String(input);
+    if (blockPeerLookup && /\/api\/v1\/devices\/[^/]+$/.test(urlStr) && (!init?.method || init.method === 'GET')) {
+      blockPeerLookup = false;
+      descStarted.resolve();
+      await descRelease.promise;
+    }
+    return fetch(input, init);
+  };
+
+  const hostB = await startAgentHost({
+    dataRoot: rootB,
+    gateway: { name: 'abort-peer-b', listen: { host: '127.0.0.1', discoveryPort: null } },
+  });
+  undo(() => hostB.close());
+  const bUrl = new URL(hostB.url), bTok = bUrl.searchParams.get('token');
+  const bLogin = await apiPost(bUrl, bTok, '/dsh-go/v1/remote-account', {
+    action: 'login-password', email: 'alice@example.test', password: 'secret-password-99', serverUrl: mock.state.url,
+  });
+  await until(async () => (await apiGet(bUrl, bTok, '/dsh-go/v1/remote-account')).body.status === 'connected');
+
+  const hostA = await startAgentHost({
+    dataRoot: rootA,
+    gateway: { name: 'abort-peer-a', listen: { host: '127.0.0.1', discoveryPort: null } },
+    remote: { fetchImpl: interceptFetch },
+  });
+  undo(() => hostA.close());
+  const aUrl = new URL(hostA.url), aTok = aUrl.searchParams.get('token');
+  await apiPost(aUrl, aTok, '/dsh-go/v1/remote-account', {
+    action: 'login-password', email: 'alice@example.test', password: 'secret-password-99', serverUrl: mock.state.url,
+  });
+  await until(async () => (await apiGet(aUrl, aTok, '/dsh-go/v1/remote-account')).body.status === 'connected');
+
+  blockPeerLookup = true;
+  const inflightConnect = hostA.remote.connectHost(bLogin.body.hostDeviceId);
+  await descStarted.promise;
+  await hostA.remote.logout();
+  descRelease.resolve();
+  await assert.rejects(inflightConnect, { code: 'TRANSPORT_CLOSED' });
+  assert.deepEqual(hostA.remote.state().connectedHostIds, []);
+  const persisted = JSON.parse(readFileSync(join(rootA, 'remote', 'account.json'), 'utf8'));
+  assert.equal(bLogin.body.hostDeviceId in (persisted.pins ?? {}), false, 'aborted connect must not persist pin');
+});
+
+test('HostTunnel stops fail-closed on 4003 CONNECTION_REPLACED and terminal error codes with zero reconnects', TIMEOUT, async t => {
+  const undo = cleanup(t);
+  let connects = 0;
+  const sockets = new Set();
+  const server = http.createServer();
+  server.on('upgrade', (req, socket, head) => {
+    const ws = acceptUpgrade(req, socket, head, { maxMessage: MAX_RELAY_FRAME_BYTES });
+    if (!ws) return;
+    connects++;
+    sockets.add(ws);
+    ws.once('close', () => sockets.delete(ws));
+    ws.on('message', text => {
+      const frame = decodeControlFrame(text);
+      if (frame.type === 'hello') {
+        ws.close(4003, 'CONNECTION_REPLACED');
+      }
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  undo(async () => {
+    for (const s of [...sockets]) s.close(1001, 'bye');
+    await new Promise(resolve => server.close(resolve));
+  });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const terminals = [];
+  const tunnel = new HostTunnel({
+    api: { serverUrl: url, discoverHostGateway: async () => url },
+    deviceId: uuidV7(),
+    key: generateKey(),
+    getAccessToken: async () => 'tok-host',
+    hub: { node: new Node('replaced-node') },
+    gateway: { id: 'gw-replaced' },
+    dsh: { endpoint: async () => undefined },
+    version: '0.1.0',
+    backoff: { min: 15, max: 30 },
+  });
+  undo(() => tunnel.stop());
+  tunnel.on('terminal', ev => terminals.push(ev));
+  tunnel.start();
+
+  await until(() => terminals.length === 1);
+  assert.equal(terminals[0].code, 'CONNECTION_REPLACED');
+  assert.equal(tunnel.status, 'error');
+  assert.equal(tunnel.lastError, 'CONNECTION_REPLACED');
+
+  await sleep(160);
+  assert.equal(connects, 1, 'HostTunnel must not reconnect after 4003 CONNECTION_REPLACED');
+});
+
+test('HostTunnel local DSH proxy rejects path traversal, returns DSH_PROXY_ERROR on unreachable DSH, and clears stale stream cookie', TIMEOUT, async t => {
+  const undo = cleanup(t);
+  const mock = createMockRemoteServer();
+  await mock.start();
+  undo(() => mock.close());
+
+  const seenPaths = [];
+  let loginCount = 0;
+  let activeCookie = 'dsh-auth-local=cookie-1';
+  let requireCookie = 'dsh-auth-local=cookie-1';
+  const dshWsSockets = new Set();
+
+  const fakeDshServer = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    if (req.method === 'GET' && u.pathname === '/') {
+      loginCount++;
+      activeCookie = `dsh-auth-local=cookie-${loginCount}`;
+      res.writeHead(303, { location: '/', 'set-cookie': `${activeCookie}; Path=/; HttpOnly` });
+      res.end();
+      return;
+    }
+    seenPaths.push(u.pathname + u.search);
+    if (req.headers.cookie !== requireCookie) {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'unauthorized' }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ result: { ok: true, value: { path: u.pathname } } }));
+  });
+  fakeDshServer.on('upgrade', (req, socket, head) => {
+    if (req.headers.cookie !== requireCookie) {
+      socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      return;
+    }
+    const ws = acceptUpgrade(req, socket, head, { maxMessage: MAX_RELAY_FRAME_BYTES });
+    if (!ws) return;
+    dshWsSockets.add(ws);
+    ws.once('close', () => dshWsSockets.delete(ws));
+    ws.on('message', text => {
+      const msg = JSON.parse(text);
+      if (msg.type === 'open') {
+        ws.send(JSON.stringify({ type: 'item', streamId: msg.streamId, value: { refreshed: true, cookie: req.headers.cookie } }));
+        ws.send(JSON.stringify({ type: 'end', streamId: msg.streamId }));
+      }
+    });
+  });
+  await new Promise(resolve => fakeDshServer.listen(0, '127.0.0.1', resolve));
+  undo(async () => {
+    for (const s of [...dshWsSockets]) s.close(1001, 'bye');
+    await new Promise(resolve => fakeDshServer.close(resolve));
+  });
+
+  const dshPort = fakeDshServer.address().port;
+  const closedPort = await unusedLoopbackPort();
+  let currentDshEndpoint = { port: dshPort, token: 'dsh-tok' };
+
+  const dataRoot = mkdtempSync(join(tmpdir(), 'agent-remote-dsh-proxy-'));
+  undo(() => rmSync(dataRoot, { recursive: true, force: true }));
+  const host = await startAgentHost({
+    dataRoot,
+    gateway: { listen: { host: '127.0.0.1', discoveryPort: null } },
+    remote: {
+      dsh: {
+        endpoint: async () => currentDshEndpoint,
+        status: async () => ({ running: true, version: '0.2.1' }),
+      },
+    },
+  });
+  undo(() => host.close());
+  const url = new URL(host.url), token = url.searchParams.get('token');
+  const login = await apiPost(url, token, '/dsh-go/v1/remote-account', {
+    action: 'login-password', email: 'alice@example.test', password: 'secret-password-99', serverUrl: mock.state.url,
+  });
+  await until(async () => (await apiGet(url, token, '/dsh-go/v1/remote-account')).body.status === 'connected');
+
+  const client = await connectNoiseTestClient(mock.state, {
+    hostDeviceId: login.body.hostDeviceId,
+    hostIdentityKey: login.body.hostIdentityKey,
+  });
+  undo(() => client.close());
+
+  // 1. Path traversal / malformed endpoints are rejected before touching local DSH HTTP
+  for (const bad of [
+    '../dsh-go/v1/plugin-config',
+    'a/../b',
+    './session/list',
+    '/session/list',
+    'session/list?x=1',
+    'session/list#frag',
+    'session/list bad',
+    'session//list',
+  ]) {
+    await assert.rejects(
+      client.rpc('harness.remote.call', { endpoint: bad, payload: { args: {} } }),
+      { code: 'INVALID_MESSAGE' },
+      `must reject call endpoint: ${bad}`,
+    );
+    await assert.rejects(
+      client.rpc('harness.remote.stream.open', { streamId: uuidV7(), endpoint: bad, payload: { args: {} } }),
+      { code: 'INVALID_MESSAGE' },
+      `must reject stream endpoint: ${bad}`,
+    );
+  }
+  assert.deepEqual(seenPaths, [], 'malformed endpoints must never hit local DSH');
+
+  // 2. Valid unary call succeeds and caches cookie-1
+  const okCall = await client.rpc('harness.remote.call', { endpoint: 'session/list', payload: { args: {} } });
+  assert.equal(okCall.ok, true);
+  assert.equal(okCall.value.path, '/api/session/list');
+  assert.equal(loginCount, 1);
+
+  // 3. Stale stream cookie fails WS upgrade before open -> clears cached cookie -> next stream re-authenticates with cookie-2!
+  requireCookie = 'dsh-auth-local=cookie-2';
+  const staleStreamId = uuidV7();
+  await client.rpc('harness.remote.stream.open', { streamId: staleStreamId, endpoint: 'session/watch', payload: { args: {} } });
+  await until(() => client.events.some(e => e.event === 'harness.remote.stream.closed' && e.data.streamId === staleStreamId));
+  const staleClosed = client.events.find(e => e.event === 'harness.remote.stream.closed' && e.data.streamId === staleStreamId);
+  assert.equal(staleClosed.data.reason, 'failed');
+
+  const freshStreamId = uuidV7();
+  await client.rpc('harness.remote.stream.open', { streamId: freshStreamId, endpoint: 'session/watch', payload: { args: {} } });
+  await until(() => client.events.some(e => e.event === 'harness.remote.frame' && e.data.streamId === freshStreamId));
+  const freshFrame = client.events.find(e => e.event === 'harness.remote.frame' && e.data.streamId === freshStreamId);
+  assert.equal(freshFrame.data.value.refreshed, true);
+  assert.equal(freshFrame.data.value.cookie, 'dsh-auth-local=cookie-2');
+  assert.equal(loginCount, 2);
+
+  // 4. Unreachable local DSH returns DSH_PROXY_ERROR immediately (never hangs 65s)
+  currentDshEndpoint = { port: closedPort, token: 'dsh-tok' };
+  const errCall = await client.rpc('harness.remote.call', { endpoint: 'session/list', payload: { args: {} } });
+  assert.equal(errCall.ok, false);
+  assert.equal(errCall.error.code, 'DSH_PROXY_ERROR');
+});
+
+test('RemoteManager concurrent pollPairingStatus and confirmPairing commits once without double registerOwnedRole', TIMEOUT, async t => {
+  const undo = cleanup(t);
+  const mock = createMockRemoteServer();
+  await mock.start();
+  undo(() => mock.close());
+
+  let registerOwnedRoleCount = 0;
+  let confirmStarted = false;
+  let pollCompletedOnce = false;
+  const confirmBodyReady = Promise.withResolvers();
+  const registerStarted = Promise.withResolvers();
+  let completedBody = null;
+
+  const racingFetch = async (input, init) => {
+    const urlStr = String(input);
+    if (urlStr.endsWith('/api/v1/devices/register-owned-role')) {
+      registerOwnedRoleCount++;
+      registerStarted.resolve();
+      await sleep(80);
+      return fetch(input, init);
+    }
+    if (/\/host\/confirm$/.test(urlStr)) {
+      confirmStarted = true;
+      const res = await fetch(input, init);
+      const body = await res.json();
+      // Convert mock's pairing result into an unrestricted account so #commitPairingResult calls registerOwnedRole.
+      if (body.credentials) {
+        body.credentials.pairingRestricted = false;
+        body.credentials.inboundOnly = false;
+        body.credentials.accountKind = 'user';
+        const dev = mock.state.devices.get(body.credentials.device.deviceId);
+        if (dev) dev.restricted = false;
+      }
+      completedBody = body;
+      confirmBodyReady.resolve();
+      // Hold confirm response until #pollPairing has entered #commitPairingResult and is awaiting registerOwnedRole.
+      await registerStarted.promise;
+      return new Response(JSON.stringify(body), { status: res.status, headers: { 'content-type': 'application/json' } });
+    }
+    if (/\/host\/status$/.test(urlStr) && confirmStarted && !pollCompletedOnce) {
+      pollCompletedOnce = true;
+      await confirmBodyReady.promise;
+      return new Response(JSON.stringify(completedBody), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return fetch(input, init);
+  };
+
+  const dataRoot = mkdtempSync(join(tmpdir(), 'agent-remote-pair-race-'));
+  undo(() => rmSync(dataRoot, { recursive: true, force: true }));
+  const host = await startAgentHost({
+    dataRoot,
+    gateway: { listen: { host: '127.0.0.1', discoveryPort: null } },
+    remote: { pairingPollMs: 20, fetchImpl: racingFetch },
+  });
+  undo(() => host.close());
+
+  const started = await host.remote.startPairing({ serverUrl: mock.state.url });
+  const { verificationCode } = mock.state.claimPairing(started.pairing.qrText, {
+    mobileName: 'Race Phone',
+    verificationCode: '12345678',
+  });
+  await until(() => host.remote.state().pairing?.status === 'claimed');
+
+  const finalState = await host.remote.confirmPairing({ code: verificationCode });
+  assert.equal(registerOwnedRoleCount, 1, 'registerOwnedRole must only run once despite concurrent poll + confirm');
+  assert.equal(finalState.signedIn, true);
+  assert.equal(finalState.hostOnly, false);
+  assert.equal(finalState.pairing, null);
 });

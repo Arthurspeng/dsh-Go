@@ -187,5 +187,6 @@
   "desktopSshTitle": "SSH 호스트",
   "desktopSshHint": "직접 서버에 연결해요 — 릴레이 없이, DSH를 설치하지 않아도 돼요",
   "desktopSshLeaveHive": "하이브 제외",
-  "desktopSshHiveEnabled": "하이브 켜짐"
+  "desktopSshHiveEnabled": "하이브 켜짐",
+  "desktopSshHiveUnverified": "지문 미확인"
 }

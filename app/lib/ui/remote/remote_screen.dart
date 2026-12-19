@@ -175,7 +175,7 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
           ],
         ),
         if (signedIn) _RelayHostsSection(onUse: (h) => unawaited(_use(h)), onOffline: _useOffline),
-        const _ComputersSection(),
+        _ComputersSection(onUse: (h) => unawaited(_use(h))),
         SettingsSection(
           title: l10n.remoteSshHosts,
           footer: Text(l10n.remoteSshRequirements),
@@ -347,14 +347,31 @@ class _ActiveCard extends ConsumerWidget {
     final view = HostStatusView.ofLink(status);
     final name = ref.watch(hostNameProvider(active)) ?? l10n.commonRemoteHost;
     final ssh = active.kind == HostKind.ssh ? ref.watch(hostsProvider).sshById(active.id) : null;
+    final computer = active.kind == HostKind.computer
+        ? ref.watch(computersProvider.select((s) => s.byId(active.id)))
+        : null;
+    final matchedRelay = computer == null
+        ? null
+        : ref.watch(
+            relayAccountProvider.select((a) {
+              final value = a.value;
+              if (value == null || !value.signedIn) return null;
+              return matchingRelayHost(computer, value.hosts);
+            }),
+          );
     final error = status.error;
     // Errors a retry can't fix go to the host's settings (SSH) or the trust
-    // check (relay) instead.
+    // check (relay or merged computer fallback) instead.
     final needsLogin = active.kind == HostKind.relay && error?.kind == HostLinkErrorKind.notLoggedIn;
     final needsSettings = ssh != null && error != null && !error.retryable;
-    final needsTrust =
+    final needsRelayTrust =
         active.kind == HostKind.relay &&
         (error?.kind == HostLinkErrorKind.hostKeyMismatch || error?.kind == HostLinkErrorKind.hostKeyUnverified);
+    final needsComputerRelayTrust =
+        active.kind == HostKind.computer &&
+        error?.kind == HostLinkErrorKind.hostKeyMismatch &&
+        matchedRelay != null;
+    final needsTrust = needsRelayTrust || needsComputerRelayTrust;
     void reconnect() => ref.read(remoteConnectionProvider(active).notifier).retry();
     final failed = status.phase == HostLinkPhase.failed && error != null;
     // No runtime on this phone: 本机 is nowhere to go back to.
@@ -425,6 +442,27 @@ class _ActiveCard extends ConsumerWidget {
                     ? (
                         l10n.remoteHostKeyTrustAgain,
                         () async {
+                          if (needsComputerRelayTrust) {
+                            final relayAccount = ref.read(relayAccountProvider.notifier);
+                            final backend = ref.read(relayBackendProvider);
+                            await relayAccount.refresh();
+                            if (!context.mounted) return;
+                            final freshComputer = ref.read(computersProvider).byId(active.id) ?? computer;
+                            final freshHosts = ref.read(relayAccountProvider).value?.hosts ?? const <RelayHost>[];
+                            final target =
+                                (freshComputer == null ? null : matchingRelayHost(freshComputer, freshHosts)) ??
+                                matchedRelay;
+                            final ok = await showAppDialog<bool>(
+                              context: context,
+                              barrierDismissible: false,
+                              builder: (_) => RelayTrustDialog(host: target, keyChanged: true),
+                            );
+                            if (ok != true) return;
+                            await backend.forgetHost(target);
+                            await relayAccount.refresh();
+                            if (context.mounted) reconnect();
+                            return;
+                          }
                           if (await activateHost(context, ref, active)) {
                             reconnect();
                           }
@@ -524,7 +562,9 @@ class _EdgeIconButton extends StatelessWidget {
 
 /// Computers paired by their DSH Go code (unified with matching same-key DSH Remote hosts).
 class _ComputersSection extends ConsumerWidget {
-  const _ComputersSection();
+  const _ComputersSection({required this.onUse});
+
+  final ValueChanged<HostRef> onUse;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -555,10 +595,7 @@ class _ComputersSection extends ConsumerWidget {
                 tinted: false,
                 title: computer.name,
                 subtitle: unifiedComputerSubtitle(computer, matchingRelay: matchedRelay),
-                onTap: () async {
-                  final navigator = Navigator.of(context);
-                  if (await activateHost(context, ref, host) && navigator.mounted) unawaited(navigator.maybePop());
-                },
+                onTap: () => onUse(host),
                 value: view == null ? null : _HostState(view),
                 trailing: _EdgeIconButton(
                   icon: const Icon(AppIcons.configure, size: 20),

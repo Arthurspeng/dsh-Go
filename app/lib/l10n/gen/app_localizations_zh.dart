@@ -11448,6 +11448,9 @@ class L10nZh extends L10n {
   String get desktopSshHiveEnabled => '已启用蜂巢';
 
   @override
+  String get desktopSshHiveUnverified => '待验证指纹';
+
+  @override
   String get desktopWindowTrayHardwareRender => '恢复硬件渲染并重启';
 
   @override
@@ -23723,9 +23726,6 @@ class L10nZh extends L10n {
   String get remoteAttachOnlyHelp => '仅转发到远端 127.0.0.1 指定端口，不启停或重启 DSH。';
 
   @override
-  String get remoteAgentsOnlyHelp => '跳过 DSH，仅连接远端 Agent 主机（Antigravity、Codex、Claude、蜂群等），需要 Node 22+。';
-
-  @override
   String get remoteAgentsOnlyConnected => '已连接 SSH（仅 Agent）';
 
   @override
@@ -24512,9 +24512,6 @@ class L10nZh extends L10n {
   }
 
   @override
-  String get remoteRelaySwitchWarning => 'DSH Remote 一次只连一台主机，切换会断开上一台';
-
-  @override
   String get remoteConnectComputer => '连接电脑或服务器';
 
   @override
@@ -24623,9 +24620,6 @@ class L10nZh extends L10n {
 
   @override
   String get remoteErrRefreshHosts => '没能刷新主机列表';
-
-  @override
-  String get remoteSwitchWarning => '一次只连一台主机，切换会断开上一台';
 
   @override
   String remoteHostOfflineHint(String name) {
@@ -25572,12 +25566,6 @@ class L10nZh extends L10n {
 
   @override
   String get remotePairEntry => '扫码配对电脑';
-
-  @override
-  String get remotePairEntryHint => '扫电脑上 Remote 插件的二维码，免注册 Remote 账号（需先登录 DeepSeek）';
-
-  @override
-  String get remotePairAddComputer => '扫码添加电脑';
 
   @override
   String get remotePairTitle => '扫码配对电脑';

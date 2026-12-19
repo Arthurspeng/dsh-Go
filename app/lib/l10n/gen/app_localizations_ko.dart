@@ -11495,6 +11495,9 @@ class L10nKo extends L10n {
   String get desktopSshHiveEnabled => '하이브 켜짐';
 
   @override
+  String get desktopSshHiveUnverified => '지문 미확인';
+
+  @override
   String get desktopWindowTrayHardwareRender => '하드웨어 렌더링으로 복원 후 다시 시작';
 
   @override
@@ -23833,9 +23836,6 @@ class L10nKo extends L10n {
   String get remoteAttachOnlyHelp => '원격 127.0.0.1의 지정 포트에만 포워딩하며, DSH를 시작·중지·재시작하지 않아요.';
 
   @override
-  String get remoteAgentsOnlyHelp => 'DSH를 건너뛰고 원격 에이전트 호스트만 사용해요(Antigravity, Codex, Claude, Hive 등). Node 22+가 필요해요.';
-
-  @override
   String get remoteAgentsOnlyConnected => 'SSH 연결됨(Agent 전용)';
 
   @override
@@ -24631,9 +24631,6 @@ class L10nKo extends L10n {
   }
 
   @override
-  String get remoteRelaySwitchWarning => 'DSH Remote는 한 번에 한 호스트만 연결해요. 전환하면 이전 호스트 연결이 끊어져요.';
-
-  @override
   String get remoteConnectComputer => '컴퓨터 또는 서버 연결';
 
   @override
@@ -24742,9 +24739,6 @@ class L10nKo extends L10n {
 
   @override
   String get remoteErrRefreshHosts => '호스트 목록을 새로고침하지 못했어요';
-
-  @override
-  String get remoteSwitchWarning => '한 번에 한 호스트만 연결해요. 전환하면 이전 호스트 연결이 끊어져요.';
 
   @override
   String remoteHostOfflineHint(String name) {
@@ -25692,12 +25686,6 @@ class L10nKo extends L10n {
 
   @override
   String get remotePairEntry => 'QR 코드로 컴퓨터 페어링';
-
-  @override
-  String get remotePairEntryHint => '컴퓨터의 Remote 플러그인 QR 코드를 스캔하세요. Remote 계정이 필요 없어요 (먼저 DeepSeek 로그인 필요).';
-
-  @override
-  String get remotePairAddComputer => 'QR 코드로 컴퓨터 추가';
 
   @override
   String get remotePairTitle => '컴퓨터 페어링';

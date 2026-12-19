@@ -39,6 +39,7 @@ class _RemoteAccountCardState extends ConsumerState<RemoteAccountCard> {
   bool _expanded = false;
   bool _loadingProviders = false;
   bool _providersLoaded = false;
+  int _providersEpoch = 0;
   List<RemoteAccountProvider> _providers = const [];
   bool _supportsPairing = false;
 
@@ -127,26 +128,25 @@ class _RemoteAccountCardState extends ConsumerState<RemoteAccountCard> {
   }
 
   Future<void> _loadProviders({String? serverUrl}) async {
-    if (_loadingProviders) return;
+    final epoch = ++_providersEpoch;
     setState(() => _loadingProviders = true);
     try {
       final result = await ref.read(thisComputerProvider.notifier).remoteAccountProviders(serverUrl: serverUrl);
-      if (!mounted) return;
+      if (!mounted || epoch != _providersEpoch) return;
       setState(() {
         _providers = _orderedProviders(result.providers);
         _supportsPairing = result.supportsPairing;
         _providersLoaded = true;
       });
     } catch (_) {
-      if (mounted) {
-        setState(() {
-          _providers = const [];
-          _supportsPairing = false;
-          _providersLoaded = true;
-        });
-      }
+      if (!mounted || epoch != _providersEpoch) return;
+      setState(() {
+        _providers = const [];
+        _supportsPairing = false;
+        _providersLoaded = true;
+      });
     } finally {
-      if (mounted) setState(() => _loadingProviders = false);
+      if (mounted && epoch == _providersEpoch) setState(() => _loadingProviders = false);
     }
   }
 
@@ -459,7 +459,8 @@ class _RemoteAccountCardState extends ConsumerState<RemoteAccountCard> {
   Widget _buildSignedOut(BuildContext context, RemoteAccountState account) {
     final l10n = context.l10n, theme = Theme.of(context), colors = DshColors.of(context);
     final hairline = DshSurfaces.of(context).card.hairline;
-    final showPanel = _expanded || account.oauth != null || account.pairing != null;
+    final lockedOpen = account.oauth != null || account.pairing != null;
+    final showPanel = _expanded || lockedOpen;
     final serverHost = _serverHost(account.serverUrl);
 
     return Column(
@@ -508,24 +509,26 @@ class _RemoteAccountCardState extends ConsumerState<RemoteAccountCard> {
                 ],
               ),
             ),
-            const SizedBox(width: 8),
-            DesktopHover(
-              key: const ValueKey('devices-remote-expand'),
-              onTap: _busy ? null : _toggleExpand,
-              semanticLabel: showPanel ? l10n.desktopRemoteCollapse : l10n.desktopSignIn,
-              borderRadius: AppShape.radiusSm,
-              cursor: SystemMouseCursors.click,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-                child: Text(
-                  showPanel ? l10n.desktopRemoteCollapse : l10n.desktopSignIn,
-                  style: theme.textTheme.labelMedium?.copyWith(
-                    color: theme.colorScheme.primary,
-                    fontWeight: FontWeight.w500,
+            if (!lockedOpen) ...[
+              const SizedBox(width: 8),
+              DesktopHover(
+                key: const ValueKey('devices-remote-expand'),
+                onTap: _busy ? null : _toggleExpand,
+                semanticLabel: showPanel ? l10n.desktopRemoteCollapse : l10n.desktopSignIn,
+                borderRadius: AppShape.radiusSm,
+                cursor: SystemMouseCursors.click,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                  child: Text(
+                    showPanel ? l10n.desktopRemoteCollapse : l10n.desktopSignIn,
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: theme.colorScheme.primary,
+                      fontWeight: FontWeight.w500,
+                    ),
                   ),
                 ),
               ),
-            ),
+            ],
           ],
         ),
         const SizedBox(height: 6),
