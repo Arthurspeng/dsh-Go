@@ -169,7 +169,9 @@ export class HostTunnel extends EventEmitter {
   #negotiated = [];
   #webrtcEnabled = false;
   #heartbeatMs = 25_000;
+  #helloTimeoutMs;
   #lastHeard = 0;
+  #helloTimer;
   #watchdog;
   #reconnectTimer;
   #wait;
@@ -183,7 +185,7 @@ export class HostTunnel extends EventEmitter {
 
   constructor({
     api, deviceId, key, getAccessToken, hub, gateway, dsh, version,
-    rtcFactory, env = process.env, backoff = {}, logger,
+    rtcFactory, env = process.env, backoff = {}, helloTimeoutMs = 15_000, logger,
   }) {
     super();
     this.#api = api;
@@ -197,6 +199,7 @@ export class HostTunnel extends EventEmitter {
     this.#rtcFactory = rtcFactory;
     this.#env = env;
     this.#logger = logger;
+    this.#helloTimeoutMs = helloTimeoutMs;
     this.#backoff = { min: 500, max: 30_000, ...backoff };
     this.#wait = this.#backoff.min;
   }
@@ -212,8 +215,9 @@ export class HostTunnel extends EventEmitter {
   stop() {
     this.#stopped = true;
     clearTimeout(this.#reconnectTimer);
+    clearTimeout(this.#helloTimer);
     clearInterval(this.#watchdog);
-    this.#reconnectTimer = this.#watchdog = undefined;
+    this.#reconnectTimer = this.#helloTimer = this.#watchdog = undefined;
     const ws = this.#ws;
     this.#ws = undefined;
     safeCloseWs(ws, 1000);
@@ -235,7 +239,8 @@ export class HostTunnel extends EventEmitter {
   async #connect(forceRefresh) {
     if (this.#stopped) return;
     clearTimeout(this.#reconnectTimer);
-    this.#reconnectTimer = undefined;
+    clearTimeout(this.#helloTimer);
+    this.#reconnectTimer = this.#helloTimer = undefined;
     this.#setStatus('connecting', this.lastError);
 
     let accessToken;
@@ -289,6 +294,20 @@ export class HostTunnel extends EventEmitter {
     let acked = false;
     let closeErrorCode = null;
     let shouldRefresh = false;
+
+    // Bound hello.ack so a silent or half-open Remote server cannot pin HostTunnel in 'connecting'.
+    this.#helloTimer = setTimeout(() => {
+      if (this.#ws !== ws || this.#stopped || acked) return;
+      this.#helloTimer = undefined;
+      this.#ws = undefined;
+      clearInterval(this.#watchdog);
+      this.#watchdog = undefined;
+      safeCloseWs(ws, 4009, 'hello timeout');
+      this.#closeAllConnections();
+      this.#setStatus('error', 'CONNECTION_FAILED');
+      this.#scheduleReconnect();
+    }, this.#helloTimeoutMs);
+    this.#helloTimer.unref?.();
 
     ws.addEventListener('open', () => {
       if (this.#ws !== ws || this.#stopped) return;
@@ -354,6 +373,8 @@ export class HostTunnel extends EventEmitter {
         this.#webrtcEnabled = frame.payload.webrtcEnabled !== false
           && this.#negotiated.some(c => c === 'transport.lan' || c === 'transport.p2p' || c === 'transport.turn');
         acked = true;
+        clearTimeout(this.#helloTimer);
+        this.#helloTimer = undefined;
         this.#authRetry = false;
         this.#wait = this.#backoff.min;
         this.#setStatus('connected', null);
@@ -373,8 +394,9 @@ export class HostTunnel extends EventEmitter {
     ws.addEventListener('close', event => {
       if (this.#ws !== ws) return;
       this.#ws = undefined;
+      clearTimeout(this.#helloTimer);
       clearInterval(this.#watchdog);
-      this.#watchdog = undefined;
+      this.#helloTimer = this.#watchdog = undefined;
       this.#closeAllConnections();
       if (this.#stopped) return;
 

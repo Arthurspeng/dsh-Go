@@ -628,7 +628,7 @@ export class Gateway extends EventEmitter {
   }
 
   /** Who this is: a known device, or one that holds the pairing secret; otherwise why not. */
-  #admit(publicKey, hello, { iceServers = [] } = {}) {
+  #admit(publicKey, hello, { path = 'lan', iceServers = [] } = {}) {
     if (hello.v !== 1) return { body: { v: 1, error: 'version' } };
     const id = fingerprint(publicKey);
     let device = this.#devices.get(id);
@@ -644,8 +644,11 @@ export class Gateway extends EventEmitter {
     const body = { v: 1, name: this.name, id: this.id, platform: process.platform, version: this.version, token: this.token() };
     if (this.#p2pEnabled()) {
       body.caps = ['p2p'];
-      const replyIce = mergeIceServers(iceServers, this.#relayClient?.iceServers ?? [], explicitStunIceServers(this.#env));
-      if (replyIce.length) body.iceServers = replyIce;
+      // Only attach ICE/TURN servers on relay paths to avoid bloating LAN/P2P handshakes.
+      if (path === 'relay') {
+        const replyIce = mergeIceServers(iceServers, this.#relayClient?.iceServers ?? [], explicitStunIceServers(this.#env));
+        if (replyIce.length) body.iceServers = replyIce;
+      }
     }
     return { device, body };
   }

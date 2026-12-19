@@ -380,6 +380,71 @@ void main() {
       });
     }
 
+    test('desktop excludes joinHive=false SSH host from Hive even when agent_host.on.<id> was true', () async {
+      debugDesktop = true;
+      final sshLeft = const SshHostConfig(
+        id: 'ssh-left-hive',
+        name: 'Left Box',
+        host: '10.0.0.25',
+        user: 'dev',
+        dshMode: SshDshMode.managed,
+        joinHive: false,
+        hostKeyType: 'ssh-ed25519',
+        hostKeyFingerprint: 'SHA256:pinned-left',
+      );
+      SharedPreferences.setMockInitialValues({
+        HostsController.prefsKey: jsonEncode([sshLeft.toJson()]),
+        'agent_host.on.${sshLeft.id}': true,
+      });
+
+      final clientOwn = DshClient.withCarrier(_PendingCarrier());
+      final clientLeft = DshClient.withCarrier(_PendingCarrier());
+      addTearDown(() async {
+        await clientOwn.close();
+        await clientLeft.close();
+      });
+
+      final hostLeft = HostRef.ssh(sshLeft.id);
+      final connections = <HostRef, HostConnection?>{
+        HostRef.thisComputer: HostConnection(
+          client: clientOwn,
+          isLocal: false,
+          kind: HostKind.computer,
+          hostId: 'this',
+          name: 'This PC',
+        ),
+        hostLeft: HostConnection(
+          client: clientLeft,
+          isLocal: false,
+          kind: HostKind.ssh,
+          hostId: sshLeft.id,
+          name: sshLeft.name,
+        ),
+      };
+
+      final container = ProviderContainer(
+        overrides: [
+          thisComputerProvider.overrideWith(() => FakeComputer(const ThisComputer(phase: ThisComputerPhase.ready))),
+          relayBackendProvider.overrideWithValue(FakeRelayBackend()),
+          settingsProvider.overrideWith(() => _FixedSettings(const AppSettings(loaded: true, hiveAcross: true))),
+          localConnectionProvider.overrideWith(
+            () => _FixedLocalConnection(HostConnection(client: clientOwn, isLocal: true, name: '本机')),
+          ),
+          remoteConnectionProvider.overrideWith2((arg) => _FixedRemoteConnection(arg, connections)),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await container.read(hostsProvider.notifier).ready;
+      await container.read(computersProvider.notifier).ready;
+      await container.read(remoteConnectionProvider(HostRef.thisComputer).future);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      final sources = container.read(hiveSourcesProvider);
+      expect(sources.where((s) => s.host == hostLeft), isEmpty);
+      expect(container.read(hiveHasCrossDeviceHostsProvider), isFalse);
+    });
+
     test('hiveAcrossBridgeProvider bridges an active SSH host on mobile when connected', () async {
       debugDesktop = false;
       final sshConfig = sampleSsh.copyWith(dshMode: SshDshMode.none);

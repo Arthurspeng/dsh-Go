@@ -64,8 +64,13 @@ class _RemoteAccountCardState extends ConsumerState<RemoteAccountCard> {
   @override
   void didUpdateWidget(RemoteAccountCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.account.serverUrl != oldWidget.account.serverUrl && widget.account.serverUrl.isNotEmpty) {
-      _serverController.text = widget.account.serverUrl;
+    if (widget.account.serverUrl != oldWidget.account.serverUrl) {
+      if (widget.account.serverUrl.isNotEmpty) {
+        _serverController.text = widget.account.serverUrl;
+      }
+      _twoFaChallenge = null;
+      _twoFaMessage = null;
+      _twoFaController.clear();
     }
     if (!oldWidget.account.signedIn && widget.account.signedIn) {
       _passwordController.clear();
@@ -181,6 +186,11 @@ class _RemoteAccountCardState extends ConsumerState<RemoteAccountCard> {
       await ref.read(thisComputerProvider.notifier).remoteSetServer(canonical);
       if (!mounted) return;
       _serverController.text = canonical;
+      _twoFaController.clear();
+      setState(() {
+        _twoFaChallenge = null;
+        _twoFaMessage = null;
+      });
       await _loadProviders(serverUrl: canonical);
     } catch (error) {
       if (mounted) setState(() => _actionError = _friendlyError(error));

@@ -76,8 +76,13 @@ export class RemoteManager extends EventEmitter {
   #peerPool = new ClientHivePool();
   #refreshPromises = new Map(); // role ('host'|'client') -> Promise<string>
   #hosts = [];
-  #oauth = null; // { providerId, loginUrl, expiresAt, abort }
-  #pairing = null; // { session, fingerprint, status, mobileName, expiresAt, abort }
+  #authGen = 0;
+  #oauthSeq = 0;
+  #oauthPending = null; // AbortController while startOAuthQr is in-flight
+  #oauth = null; // { providerId, loginUrl, expiresAt, abort, gen, api }
+  #pairingSeq = 0;
+  #pairingPending = null; // AbortController while startPairing session creation is in-flight
+  #pairing = null; // { session, api, gen, fingerprint, status, mobileName, expiresAt, abort }
   #managerError = null;
   #watching = new Map(); // res -> cleanup
   #changed = false;
@@ -307,12 +312,14 @@ export class RemoteManager extends EventEmitter {
     const existing = this.#refreshPromises.get(role);
     if (existing) return existing;
 
+    const gen = this.#authGen;
+    const api = this.#api;
     const pending = (async () => {
       if (!tokens.refreshToken || tokens.refreshTokenExpiresAt <= Date.now()) {
         throw new RemoteApiError('ACCOUNT_AUTH_REQUIRED', 'Device refresh token expired; sign in again.');
       }
-      const next = await this.#api.refreshTokens(bucket.deviceId, tokens.refreshToken);
-      if (this.#store[role].deviceId !== bucket.deviceId) {
+      const next = await api.refreshTokens(bucket.deviceId, tokens.refreshToken);
+      if (this.#closed || gen !== this.#authGen || !this.#store.signedIn || this.#store[role].deviceId !== bucket.deviceId) {
         throw new RemoteApiError('ACCOUNT_AUTH_REQUIRED', 'Sign-in changed during token refresh.');
       }
       this.#store[role].tokens = next;
@@ -375,7 +382,12 @@ export class RemoteManager extends EventEmitter {
   async setServer(serverUrl) {
     const canonical = normalizeServerUrl(serverUrl);
     if (canonical === this.#store.serverUrl) return this.state();
+    this.#authGen++;
+    this.#cancelOAuthInternal();
+    this.#cancelPairingInternal(false);
     if (this.#store.signedIn) await this.logout();
+    if (this.#closed) return this.state();
+    this.#authGen++;
     this.#cancelOAuthInternal();
     this.#cancelPairingInternal(false);
     this.#store.serverUrl = canonical;
@@ -390,14 +402,22 @@ export class RemoteManager extends EventEmitter {
     if (!serverUrl) return;
     const canonical = normalizeServerUrl(serverUrl);
     if (canonical !== this.#store.serverUrl) {
+      this.#authGen++;
+      this.#cancelOAuthInternal();
+      this.#cancelPairingInternal(false);
       if (this.#store.signedIn) await this.logout();
+      if (this.#closed) return;
+      this.#authGen++;
+      this.#cancelOAuthInternal();
+      this.#cancelPairingInternal(false);
       this.#store.serverUrl = canonical;
       this.#api = new RemoteServerApi(canonical, { fetchImpl: this.#fetchImpl });
       this.#saveStore();
     }
   }
 
-  async #completeAccountLogin(accountToken, account, provider) {
+  async #completeAccountLogin(accountToken, account, provider, { gen = this.#authGen, api = this.#api } = {}) {
+    if (this.#closed || gen !== this.#authGen) return this.state();
     this.#cancelOAuthInternal();
     this.#cancelPairingInternal(false);
     this.#stopHostTunnel();
@@ -405,25 +425,33 @@ export class RemoteManager extends EventEmitter {
 
     // 1. Register role:'host' using gateway.key by default; rotate on 409 / DEVICE_REVOKED / PEER_IDENTITY_MISMATCH.
     let hostTokens;
+    const hostDesc = await this.#hostDescriptor();
+    if (this.#closed || gen !== this.#authGen) return this.state();
     try {
-      hostTokens = await this.#api.registerDevice(accountToken, await this.#hostDescriptor());
+      hostTokens = await api.registerDevice(accountToken, hostDesc);
     } catch (err) {
+      if (this.#closed || gen !== this.#authGen) return this.state();
       if (!(err instanceof RemoteApiError) || (err.status !== 409 && !ROTATE_ON_CODES.has(err.code))) throw err;
       this.#rotateHostIdentity();
-      hostTokens = await this.#api.registerDevice(accountToken, await this.#hostDescriptor());
+      const rotatedDesc = await this.#hostDescriptor();
+      if (this.#closed || gen !== this.#authGen) return this.state();
+      hostTokens = await api.registerDevice(accountToken, rotatedDesc);
     }
+    if (this.#closed || gen !== this.#authGen) return this.state();
 
     // 2. Enroll companion role:'client' via register-owned-role (graceful fallback to hostOnly if unsupported).
     let clientTokens = null;
     let hostOnly = false;
     try {
-      clientTokens = await this.#api.registerOwnedRole(hostTokens.accessToken, this.#clientDescriptor());
+      clientTokens = await api.registerOwnedRole(hostTokens.accessToken, this.#clientDescriptor());
     } catch (err) {
+      if (this.#closed || gen !== this.#authGen) return this.state();
       if (err instanceof RemoteApiError && (err.status === 409 || ROTATE_ON_CODES.has(err.code))) {
         this.#rotateClientIdentity();
         try {
-          clientTokens = await this.#api.registerOwnedRole(hostTokens.accessToken, this.#clientDescriptor());
+          clientTokens = await api.registerOwnedRole(hostTokens.accessToken, this.#clientDescriptor());
         } catch (retryErr) {
+          if (this.#closed || gen !== this.#authGen) return this.state();
           if (retryErr instanceof RemoteApiError && (retryErr.status === 403 || retryErr.status === 404 || HOST_ONLY_FALLBACK_CODES.has(retryErr.code))) {
             hostOnly = true;
           } else {
@@ -436,6 +464,7 @@ export class RemoteManager extends EventEmitter {
         throw err;
       }
     }
+    if (this.#closed || gen !== this.#authGen) return this.state();
 
     this.#store.signedIn = true;
     this.#store.account = account;
@@ -456,33 +485,57 @@ export class RemoteManager extends EventEmitter {
       throw new RemoteApiError('INVALID_ARGUMENT', 'email and password are required.');
     }
     await this.#applyOptionalServer(serverUrl);
-    const res = await this.#api.loginWithPassword(email, password);
+    if (this.#closed) return this.state();
+    const gen = this.#authGen;
+    const api = this.#api;
+    const res = await api.loginWithPassword(email, password);
+    if (this.#closed || gen !== this.#authGen) return this.state();
     if (res.kind === '2fa') {
       return { needs2fa: true, challengeToken: res.challengeToken, message: res.message };
     }
-    return this.#completeAccountLogin(res.token, res.account, 'password');
+    return this.#completeAccountLogin(res.token, res.account, 'password', { gen, api });
   }
 
   async login2fa({ challengeToken, code } = {}) {
     if (typeof challengeToken !== 'string' || !challengeToken || typeof code !== 'string' || !code.trim()) {
       throw new RemoteApiError('INVALID_ARGUMENT', 'challengeToken and code are required.');
     }
-    const res = await this.#api.verify2fa(challengeToken, code);
-    return this.#completeAccountLogin(res.token, res.account, 'password');
+    const gen = this.#authGen;
+    const api = this.#api;
+    const res = await api.verify2fa(challengeToken, code);
+    if (this.#closed || gen !== this.#authGen) return this.state();
+    return this.#completeAccountLogin(res.token, res.account, 'password', { gen, api });
   }
 
   // ── OAuth QR Sign-In ──────────────────────────────────────────────────────
 
   async startOAuth({ providerId, serverUrl } = {}) {
     await this.#applyOptionalServer(serverUrl);
+    if (this.#closed) return this.state();
     this.#cancelOAuthInternal();
-    const session = await this.#api.startOAuthQr(providerId);
+    const gen = this.#authGen;
+    const seq = ++this.#oauthSeq;
+    const api = this.#api;
     const ac = new AbortController();
+    this.#oauthPending = ac;
+    const aborted = () => this.#closed || ac.signal.aborted || gen !== this.#authGen || seq !== this.#oauthSeq;
+    let session;
+    try {
+      session = await api.startOAuthQr(providerId);
+    } catch (err) {
+      if (aborted()) return this.state();
+      throw err;
+    } finally {
+      if (this.#oauthPending === ac) this.#oauthPending = null;
+    }
+    if (aborted()) return this.state();
     const entry = this.#oauth = {
       providerId: session.provider,
       loginUrl: session.scanUrl,
       expiresAt: session.expiresAt,
       abort: ac,
+      gen,
+      api,
     };
     this.#managerError = null;
     this.#changedSoon();
@@ -491,9 +544,9 @@ export class RemoteManager extends EventEmitter {
   }
 
   async #pollOAuth(entry, qrId) {
-    while (!this.#closed && !entry.abort.signal.aborted && this.#oauth === entry) {
+    while (!this.#closed && !entry.abort.signal.aborted && this.#oauth === entry && entry.gen === this.#authGen) {
       if (Date.now() >= entry.expiresAt) {
-        if (this.#oauth === entry) {
+        if (this.#oauth === entry && entry.gen === this.#authGen) {
           this.#oauth = null;
           this.#managerError = 'LOGIN_EXPIRED';
           this.#changedSoon();
@@ -501,13 +554,20 @@ export class RemoteManager extends EventEmitter {
         return;
       }
       try {
-        const res = await this.#api.pollOAuthQr(qrId);
-        if (this.#closed || entry.abort.signal.aborted || this.#oauth !== entry) return;
+        const res = await entry.api.pollOAuthQr(qrId);
+        if (this.#closed || entry.abort.signal.aborted || this.#oauth !== entry || entry.gen !== this.#authGen) return;
         if (res.status === 'complete') {
-          const { account } = await this.#api.me(res.token);
-          if (this.#closed || entry.abort.signal.aborted || this.#oauth !== entry) return;
           this.#oauth = null;
-          await this.#completeAccountLogin(res.token, account, entry.providerId);
+          this.#changedSoon();
+          try {
+            const { account } = await entry.api.me(res.token);
+            if (this.#closed || entry.abort.signal.aborted || entry.gen !== this.#authGen) return;
+            await this.#completeAccountLogin(res.token, account, entry.providerId, { gen: entry.gen, api: entry.api });
+          } catch (err) {
+            if (this.#closed || entry.abort.signal.aborted || entry.gen !== this.#authGen) return;
+            this.#managerError = err?.code || 'LOGIN_FAILED';
+            this.#changedSoon();
+          }
           return;
         }
         if (res.status === 'expired') {
@@ -517,7 +577,7 @@ export class RemoteManager extends EventEmitter {
           return;
         }
       } catch (err) {
-        if (this.#closed || entry.abort.signal.aborted || this.#oauth !== entry) return;
+        if (this.#closed || entry.abort.signal.aborted || this.#oauth !== entry || entry.gen !== this.#authGen) return;
         if (!(err instanceof RemoteApiError) || !err.retryable) {
           this.#oauth = null;
           this.#managerError = err?.code || 'LOGIN_FAILED';
@@ -530,6 +590,12 @@ export class RemoteManager extends EventEmitter {
   }
 
   #cancelOAuthInternal() {
+    this.#oauthSeq++;
+    if (this.#oauthPending) {
+      const pending = this.#oauthPending;
+      this.#oauthPending = null;
+      pending.abort();
+    }
     if (!this.#oauth) return;
     const prev = this.#oauth;
     this.#oauth = null;
@@ -546,18 +612,43 @@ export class RemoteManager extends EventEmitter {
 
   async startPairing({ serverUrl } = {}) {
     await this.#applyOptionalServer(serverUrl);
+    if (this.#closed) return this.state();
     this.#cancelPairingInternal(true);
-    const { capabilities, supportsPairing } = await this.#api.loginProviders();
-    if (!supportsPairing) {
-      throw new RemoteApiError('PAIRING_UNSUPPORTED', 'This Server does not support dsh-pairing-v1.');
-    }
-    const supportsShortQr = capabilities.devicePairingQr === DEVICE_PAIRING_QR_FORMAT;
-    const descriptor = await this.#hostDescriptor();
-    const session = await this.#api.createPairingSession(descriptor, { supportsShortQr });
+    const gen = this.#authGen;
+    const seq = ++this.#pairingSeq;
+    const api = this.#api;
     const ac = new AbortController();
+    this.#pairingPending = ac;
+    const aborted = () => this.#closed || ac.signal.aborted || gen !== this.#authGen || seq !== this.#pairingSeq;
+    let descriptor;
+    let hostKey;
+    let session;
+    try {
+      const { capabilities, supportsPairing } = await api.loginProviders();
+      if (aborted()) return this.state();
+      if (!supportsPairing) {
+        throw new RemoteApiError('PAIRING_UNSUPPORTED', 'This Server does not support dsh-pairing-v1.');
+      }
+      const supportsShortQr = capabilities.devicePairingQr === DEVICE_PAIRING_QR_FORMAT;
+      descriptor = await this.#hostDescriptor();
+      hostKey = this.#hostKey();
+      if (aborted()) return this.state();
+      session = await api.createPairingSession(descriptor, { supportsShortQr });
+    } catch (err) {
+      if (aborted()) return this.state();
+      throw err;
+    } finally {
+      if (this.#pairingPending === ac) this.#pairingPending = null;
+    }
+    if (aborted()) {
+      if (session) void api.cancelPairing(session, hostKey.privateKey).catch(() => {});
+      return this.state();
+    }
     const entry = this.#pairing = {
       session,
-      hostKey: this.#hostKey(),
+      api,
+      gen,
+      hostKey,
       hostDeviceId: descriptor.deviceId,
       hostIdentityKey: descriptor.identityKey,
       fingerprint: pairingFingerprint(descriptor.identityKey),
@@ -576,6 +667,7 @@ export class RemoteManager extends EventEmitter {
 
   async #commitPairingResult(entry, body) {
     if (entry.commitPromise) return entry.commitPromise;
+    if (this.#closed || entry.gen !== this.#authGen) return;
     const creds = body?.credentials;
     if (!creds || typeof creds !== 'object') {
       throw new RemoteApiError('PAIRING_FAILED', 'Completed pairing carried no credentials.');
@@ -598,12 +690,12 @@ export class RemoteManager extends EventEmitter {
       let hostOnly = restricted;
       if (!hostOnly) {
         try {
-          clientTokens = await this.#api.registerOwnedRole(tokens.accessToken, this.#clientDescriptor());
+          clientTokens = await entry.api.registerOwnedRole(tokens.accessToken, this.#clientDescriptor());
         } catch {
           hostOnly = true;
         }
       }
-      if (this.#closed) return;
+      if (this.#closed || entry.gen !== this.#authGen) return;
 
       this.#store.signedIn = true;
       this.#store.account = account;
@@ -622,6 +714,7 @@ export class RemoteManager extends EventEmitter {
   }
 
   async #applyPairingStatus(entry, body) {
+    if (this.#closed || entry.gen !== this.#authGen) return true;
     if (!body || typeof body !== 'object') return false;
     if (body.sessionId && body.sessionId !== entry.session.sessionId) {
       throw new RemoteApiError('PAIRING_IDENTITY_MISMATCH', 'Pairing status session mismatch.');
@@ -651,17 +744,17 @@ export class RemoteManager extends EventEmitter {
 
   async #pollPairing(entry) {
     let waitMs = this.#pairingPollMs;
-    while (!this.#closed && !entry.abort.signal.aborted && this.#pairing === entry) {
+    while (!this.#closed && !entry.abort.signal.aborted && this.#pairing === entry && entry.gen === this.#authGen) {
       await delay(waitMs, undefined, { signal: entry.abort.signal }).catch(() => {});
-      if (this.#closed || entry.abort.signal.aborted || this.#pairing !== entry) return;
+      if (this.#closed || entry.abort.signal.aborted || this.#pairing !== entry || entry.gen !== this.#authGen) return;
       try {
-        const res = await this.#api.pollPairingStatus(entry.session, entry.hostKey.privateKey);
+        const res = await entry.api.pollPairingStatus(entry.session, entry.hostKey.privateKey);
         waitMs = this.#pairingPollMs;
-        if (this.#closed || entry.abort.signal.aborted || this.#pairing !== entry) return;
+        if (this.#closed || entry.abort.signal.aborted || this.#pairing !== entry || entry.gen !== this.#authGen) return;
         const done = await this.#applyPairingStatus(entry, res);
         if (done) return;
       } catch (err) {
-        if (this.#closed || entry.abort.signal.aborted || this.#pairing !== entry) return;
+        if (this.#closed || entry.abort.signal.aborted || this.#pairing !== entry || entry.gen !== this.#authGen) return;
         if (err instanceof RemoteApiError && (err.retryable || err.status === 429 || err.status === 503)) {
           waitMs = Math.min(waitMs * 2, 15_000);
           continue;
@@ -685,22 +778,22 @@ export class RemoteManager extends EventEmitter {
     if (!entry.pendingConfirm || entry.pendingConfirm.code !== clean) {
       entry.pendingConfirm = { code: clean, submissionId: uuidV7() };
     }
-    const res = await this.#api.confirmPairing(
+    const res = await entry.api.confirmPairing(
       entry.session,
       entry.hostKey.privateKey,
       clean,
       entry.pendingConfirm.submissionId,
     );
-    if (this.#closed || this.#pairing !== entry || entry.abort.signal.aborted) {
+    if (this.#closed || entry.gen !== this.#authGen || this.#pairing !== entry || entry.abort.signal.aborted) {
       if (entry.commitPromise) await entry.commitPromise.catch(() => {});
       return this.state();
     }
     if (res && typeof res === 'object') {
       await this.#applyPairingStatus(entry, res);
-      if (!this.#closed && this.#pairing === entry && !entry.abort.signal.aborted && entry.status !== 'completed') {
+      if (!this.#closed && entry.gen === this.#authGen && this.#pairing === entry && !entry.abort.signal.aborted && entry.status !== 'completed') {
         try {
-          const polled = await this.#api.pollPairingStatus(entry.session, entry.hostKey.privateKey);
-          if (!this.#closed && this.#pairing === entry && !entry.abort.signal.aborted) {
+          const polled = await entry.api.pollPairingStatus(entry.session, entry.hostKey.privateKey);
+          if (!this.#closed && entry.gen === this.#authGen && this.#pairing === entry && !entry.abort.signal.aborted) {
             await this.#applyPairingStatus(entry, polled);
           } else if (entry.commitPromise) {
             await entry.commitPromise.catch(() => {});
@@ -712,21 +805,33 @@ export class RemoteManager extends EventEmitter {
   }
 
   #cancelPairingInternal(notifyServer) {
+    this.#pairingSeq++;
+    if (this.#pairingPending) {
+      const pending = this.#pairingPending;
+      this.#pairingPending = null;
+      pending.abort();
+    }
     const entry = this.#pairing;
     if (!entry) return;
     this.#pairing = null;
     entry.abort.abort();
     if (notifyServer) {
-      void this.#api.cancelPairing(entry.session, entry.hostKey.privateKey).catch(() => {});
+      void entry.api.cancelPairing(entry.session, entry.hostKey.privateKey).catch(() => {});
     }
   }
 
   async cancelPairing() {
+    this.#pairingSeq++;
+    if (this.#pairingPending) {
+      const pending = this.#pairingPending;
+      this.#pairingPending = null;
+      pending.abort();
+    }
     const entry = this.#pairing;
     this.#pairing = null;
     if (entry) {
       entry.abort.abort();
-      await this.#api.cancelPairing(entry.session, entry.hostKey.privateKey).catch(() => {});
+      await entry.api.cancelPairing(entry.session, entry.hostKey.privateKey).catch(() => {});
     }
     this.#changedSoon();
     return this.state();
@@ -751,11 +856,14 @@ export class RemoteManager extends EventEmitter {
       this.#changedSoon();
       return this.state();
     }
-    const listed = await this.#withClientToken(token => this.#api.listDevices(token));
+    const gen = this.#authGen;
+    const api = this.#api;
+    const listed = await this.#withClientToken(token => api.listDevices(token));
+    if (this.#closed || gen !== this.#authGen) return this.state();
     const others = listed.filter(item => item.deviceId !== this.#store.host.deviceId);
     const detailed = await Promise.all(others.map(async item => {
       try {
-        const desc = await this.#withClientToken(token => this.#api.getDeviceDescriptor(token, item.deviceId));
+        const desc = await this.#withClientToken(token => api.getDeviceDescriptor(token, item.deviceId));
         const key = desc.role === 'host' && IDENTITY_KEY_RE.test(desc.identityKey) ? desc.identityKey : null;
         return {
           id: item.deviceId,
@@ -778,6 +886,7 @@ export class RemoteManager extends EventEmitter {
         };
       }
     }));
+    if (this.#closed || gen !== this.#authGen) return this.state();
     this.#hosts = detailed;
     this.#changedSoon();
     return this.state();
@@ -831,15 +940,17 @@ export class RemoteManager extends EventEmitter {
   }
 
   async logout() {
+    this.#authGen++;
     this.#cancelOAuthInternal();
     this.#cancelPairingInternal(true);
     this.#peerPool.disconnect();
     this.#stopHostTunnel();
 
+    const api = this.#api;
     const revoke = async role => {
       try {
         const token = await this.#getRoleAccessToken(role, false);
-        await this.#api.revokeSelf(token);
+        await api.revokeSelf(token);
       } catch { /* best-effort */ }
     };
     if (this.#store.signedIn) {
@@ -848,6 +959,7 @@ export class RemoteManager extends EventEmitter {
         this.#store.client?.tokens?.accessToken ? revoke('client') : Promise.resolve(),
       ]);
     }
+    if (this.#closed) return this.state();
 
     this.#store.signedIn = false;
     this.#store.account = null;
@@ -930,6 +1042,7 @@ export class RemoteManager extends EventEmitter {
   close() {
     if (this.#closed) return;
     this.#closed = true;
+    this.#authGen++;
     this.#cancelOAuthInternal();
     this.#cancelPairingInternal(false);
     this.#peerPool.close();

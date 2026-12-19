@@ -343,7 +343,11 @@ class RelayHostLink implements HostLink, NetworkInspectableHostLink {
       },
     );
     if (_closed) {
-      await client.close();
+      if (backend is RelayMultiHostBackend) {
+        await (backend as RelayMultiHostBackend).disconnectHost(hostId, client: client).catchError((_) {});
+      } else {
+        await client.close().catchError((_) {});
+      }
       throw StateError('link closed');
     }
     _client = client;
@@ -476,13 +480,14 @@ class RelayHostLink implements HostLink, NetworkInspectableHostLink {
     _closed = true;
     _delay.cancel();
     await _kickSub?.cancel();
-    final hadAttempt = _attempt > 0 || _client != null || _opening != null;
     final client = _client;
     _client = null;
-    if (hadAttempt && backend is RelayMultiHostBackend) {
-      await (backend as RelayMultiHostBackend).disconnectHost(hostId, client: client).catchError((_) {});
-    } else if (client != null) {
-      await client.close().catchError((_) {});
+    if (client != null) {
+      if (backend is RelayMultiHostBackend) {
+        await (backend as RelayMultiHostBackend).disconnectHost(hostId, client: client).catchError((_) {});
+      } else {
+        await client.close().catchError((_) {});
+      }
     }
     await _statuses.close();
     await _clients.close();

@@ -457,43 +457,43 @@ export function answerP2pStream({
       }
       if (settled) return safeClosePc(pc);
 
-      sigUnsubs.push(
-        listen(pc, 'icecandidate', ev => {
-          if (settled || handedOver) return;
-          const payload = serializeCandidate(ev?.candidate ?? ev);
-          if (!payload || sentCandidates >= P2P_MAX_ICE_CANDIDATES) return;
-          sentCandidates++;
-          if (answerSent) sendSignal(stream, { type: 'ice', candidate: payload });
-          else localIceQueue.push(payload);
-        }),
-        listen(pc, 'connectionstatechange', () => {
-          if (settled || handedOver) return;
-          if (pc.connectionState === 'failed' || pc.connectionState === 'closed') fail('ice-failed', true);
-        }),
-        listen(pc, 'iceconnectionstatechange', () => {
-          if (settled || handedOver) return;
-          if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed') fail('ice-failed', true);
-        }),
-        listen(pc, 'datachannel', ev => {
-          if (settled || handedOver || dcAttached) return;
-          const dc = ev?.channel ?? ev;
-          if (!dc || dc.label !== P2P_CHANNEL_LABEL) {
-            safeCloseDc(dc);
-            return;
-          }
-          dcAttached = true;
-          if (dc.readyState === 'open') return succeed(dc);
-          const earlyMessages = [];
-          sigUnsubs.push(
-            listen(dc, 'message', msgEv => { earlyMessages.push(msgEv); }),
-            listen(dc, 'open', () => succeed(dc, earlyMessages)),
-            listen(dc, 'close', () => { if (!handedOver) fail('channel-closed', true); }),
-            listen(dc, 'error', () => { if (!handedOver) fail('channel-error', true); }),
-          );
-        }),
-      );
-
       try {
+        sigUnsubs.push(
+          listen(pc, 'icecandidate', ev => {
+            if (settled || handedOver) return;
+            const payload = serializeCandidate(ev?.candidate ?? ev);
+            if (!payload || sentCandidates >= P2P_MAX_ICE_CANDIDATES) return;
+            sentCandidates++;
+            if (answerSent) sendSignal(stream, { type: 'ice', candidate: payload });
+            else localIceQueue.push(payload);
+          }),
+          listen(pc, 'connectionstatechange', () => {
+            if (settled || handedOver) return;
+            if (pc.connectionState === 'failed' || pc.connectionState === 'closed') fail('ice-failed', true);
+          }),
+          listen(pc, 'iceconnectionstatechange', () => {
+            if (settled || handedOver) return;
+            if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed') fail('ice-failed', true);
+          }),
+          listen(pc, 'datachannel', ev => {
+            if (settled || handedOver || dcAttached) return;
+            const dc = ev?.channel ?? ev;
+            if (!dc || dc.label !== P2P_CHANNEL_LABEL) {
+              safeCloseDc(dc);
+              return;
+            }
+            dcAttached = true;
+            if (dc.readyState === 'open') return succeed(dc);
+            const earlyMessages = [];
+            sigUnsubs.push(
+              listen(dc, 'message', msgEv => { earlyMessages.push(msgEv); }),
+              listen(dc, 'open', () => succeed(dc, earlyMessages)),
+              listen(dc, 'close', () => { if (!handedOver) fail('channel-closed', true); }),
+              listen(dc, 'error', () => { if (!handedOver) fail('channel-error', true); }),
+            );
+          }),
+        );
+
         await pc.setRemoteDescription({ type: 'offer', sdp: msg.sdp });
         if (settled) return;
         remoteSet = true;
@@ -555,6 +555,7 @@ export function initiateP2pUpgrade({
     let sentCandidates = 0;
     let receivedCandidates = 0;
     let pc = null;
+    let dc = null;
     const localIceQueue = [];
     const remoteIceQueue = [];
     const sigUnsubs = [];
@@ -574,6 +575,7 @@ export function initiateP2pUpgrade({
       detachSignaling();
       logger?.debug?.(`p2p initiate aborted (${reason})`);
       endSignal(stream, sendAbort ? reason : null);
+      safeCloseDc(dc);
       safeClosePc(pc);
       resolve(null);
     };
@@ -656,30 +658,30 @@ export function initiateP2pUpgrade({
       }
       if (settled) return safeClosePc(pc);
 
-      const dc = pc.createDataChannel(P2P_CHANNEL_LABEL, { ordered: true });
-      sigUnsubs.push(
-        listen(pc, 'icecandidate', ev => {
-          if (settled || handedOver) return;
-          const payload = serializeCandidate(ev?.candidate ?? ev);
-          if (!payload || sentCandidates >= P2P_MAX_ICE_CANDIDATES) return;
-          sentCandidates++;
-          if (offerSent) sendSignal(stream, { type: 'ice', candidate: payload });
-          else localIceQueue.push(payload);
-        }),
-        listen(pc, 'connectionstatechange', () => {
-          if (settled || handedOver) return;
-          if (pc.connectionState === 'failed' || pc.connectionState === 'closed') fail('ice-failed', true);
-        }),
-        listen(pc, 'iceconnectionstatechange', () => {
-          if (settled || handedOver) return;
-          if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed') fail('ice-failed', true);
-        }),
-        listen(dc, 'open', () => succeed(dc)),
-        listen(dc, 'close', () => { if (!handedOver) fail('channel-closed', true); }),
-        listen(dc, 'error', () => { if (!handedOver) fail('channel-error', true); }),
-      );
-
       try {
+        dc = pc.createDataChannel(P2P_CHANNEL_LABEL, { ordered: true });
+        sigUnsubs.push(
+          listen(pc, 'icecandidate', ev => {
+            if (settled || handedOver) return;
+            const payload = serializeCandidate(ev?.candidate ?? ev);
+            if (!payload || sentCandidates >= P2P_MAX_ICE_CANDIDATES) return;
+            sentCandidates++;
+            if (offerSent) sendSignal(stream, { type: 'ice', candidate: payload });
+            else localIceQueue.push(payload);
+          }),
+          listen(pc, 'connectionstatechange', () => {
+            if (settled || handedOver) return;
+            if (pc.connectionState === 'failed' || pc.connectionState === 'closed') fail('ice-failed', true);
+          }),
+          listen(pc, 'iceconnectionstatechange', () => {
+            if (settled || handedOver) return;
+            if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed') fail('ice-failed', true);
+          }),
+          listen(dc, 'open', () => succeed(dc)),
+          listen(dc, 'close', () => { if (!handedOver) fail('channel-closed', true); }),
+          listen(dc, 'error', () => { if (!handedOver) fail('channel-error', true); }),
+        );
+
         const offer = await pc.createOffer();
         if (settled) return;
         await pc.setLocalDescription(offer);

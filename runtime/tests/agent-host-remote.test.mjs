@@ -2218,3 +2218,274 @@ test('RemoteManager concurrent pollPairingStatus and confirmPairing commits once
   assert.equal(finalState.hostOnly, false);
   assert.equal(finalState.pairing, null);
 });
+
+test('HostTunnel helloTimeoutMs closes silent WS and enters reconnect backoff cleanly', TIMEOUT, async t => {
+  const undo = cleanup(t);
+  let attempts = 0;
+  let silentClosed = false;
+  const sockets = new Set();
+  const server = http.createServer();
+  server.on('upgrade', (req, socket, head) => {
+    const ws = acceptUpgrade(req, socket, head, { maxMessage: MAX_RELAY_FRAME_BYTES });
+    if (!ws) return;
+    attempts++;
+    const attempt = attempts;
+    sockets.add(ws);
+    ws.once('close', () => {
+      sockets.delete(ws);
+      if (attempt === 1) silentClosed = true;
+    });
+    ws.on('message', text => {
+      const frame = decodeControlFrame(text);
+      if (frame.type === 'hello' && attempt >= 2) {
+        ws.send(encodeControlFrame(createControlFrame('hello.ack', {
+          protocol: 1, serverVersion: 'mock/1', connectionSessionId: uuidV7(),
+          heartbeatIntervalMs: 25_000, maxControlFrameBytes: MAX_CONTROL_FRAME_BYTES,
+          maxRelayFrameBytes: MAX_RELAY_FRAME_BYTES, capabilities: ['transport.relay'], webrtcEnabled: false,
+        })));
+      }
+      // Attempt 1 intentionally never answers hello.
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  undo(async () => {
+    for (const s of [...sockets]) s.close(1001, 'bye');
+    await new Promise(resolve => server.close(resolve));
+  });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const statuses = [];
+  const tunnel = new HostTunnel({
+    api: { serverUrl: url, discoverHostGateway: async () => url },
+    deviceId: uuidV7(),
+    key: generateKey(),
+    getAccessToken: async () => 'tok-host',
+    hub: { node: new Node('hello-timeout-node') },
+    gateway: { id: 'gw-hello-timeout' },
+    dsh: { endpoint: async () => undefined },
+    version: '0.1.0',
+    backoff: { min: 25, max: 50 },
+    helloTimeoutMs: 120,
+  });
+  undo(() => tunnel.stop());
+  tunnel.on('status', ev => statuses.push(ev));
+  tunnel.start();
+
+  await until(() => tunnel.status === 'connected');
+  assert.ok(attempts >= 2, 'must reconnect after silent hello timeout');
+  assert.equal(silentClosed, true, 'silent WS must be closed on hello timeout');
+  assert.ok(statuses.some(s => s.status === 'error' && s.error === 'CONNECTION_FAILED'));
+});
+
+test('PeerHiveTunnel closes tunnel when agentBackends/call Hive frame batch returns an inner or outer error', TIMEOUT, async t => {
+  const undo = cleanup(t);
+  for (const [label, batchResponse] of [
+    ['inner-error', { ok: true, value: { ok: false, error: { code: 'bad-request', message: 'rejected frames' } } }],
+    ['outer-error', { ok: false, error: { code: 'DSH_PROXY_ERROR', message: 'bridge unavailable' } }],
+  ]) {
+    const clientIdentity = { deviceId: uuidV7(), ...generateKey() };
+    const hostKey = generateKey();
+    const hostId = uuidV7();
+    const hostPub = toBase64Url(hostKey.publicKey);
+    const hub = { node: new Node(`local-${label}`) };
+    const sockets = new Set();
+    const server = http.createServer();
+    server.on('upgrade', (req, socket, head) => {
+      const ws = acceptUpgrade(req, socket, head, { maxMessage: MAX_RELAY_FRAME_BYTES });
+      if (!ws) return;
+      sockets.add(ws);
+      ws.once('close', () => sockets.delete(ws));
+      let connId = null;
+      let noise = null;
+      const dshfIn = new DshfCodec();
+      const dshfOut = new DshfCodec();
+      const sendCtrl = (type, payload) => ws.send(encodeControlFrame(createControlFrame(type, payload)));
+      const sendMsg = msg => {
+        for (const frag of dshfOut.encode(encodeRemoteMessage(msg))) {
+          const counter = noise.counters.sending;
+          const sealed = noise.encrypt(frag);
+          sendCtrl('relay', { connectionId: connId, targetDeviceId: clientIdentity.deviceId, counter, ciphertext: toBase64Url(sealed) });
+        }
+      };
+      ws.on('message', text => {
+        const frame = decodeControlFrame(text);
+        const p = frame.payload ?? {};
+        if (frame.type === 'hello') {
+          sendCtrl('hello.ack', {
+            protocol: 1, serverVersion: 'mock/1', connectionSessionId: uuidV7(),
+            heartbeatIntervalMs: 25_000, maxControlFrameBytes: MAX_CONTROL_FRAME_BYTES,
+            maxRelayFrameBytes: MAX_RELAY_FRAME_BYTES, capabilities: ['transport.relay'], webrtcEnabled: false,
+          });
+        } else if (frame.type === 'connect.request') {
+          connId = uuidV7();
+          noise = new NoiseSession({
+            initiator: false,
+            privateKey: hostKey.privateKey,
+            prologue: createNoisePrologue(connId, hostId, clientIdentity.deviceId),
+          });
+          sendCtrl('connect.accepted', { connectionId: connId });
+        } else if (frame.type === 'secure.handshake' && p.step === 1) {
+          noise.readHandshake(fromBase64Url(p.data));
+          sendCtrl('secure.handshake', {
+            connectionId: connId, targetDeviceId: clientIdentity.deviceId, step: 2,
+            data: toBase64Url(noise.writeHandshake(Buffer.alloc(0))),
+          });
+        } else if (frame.type === 'relay') {
+          const full = dshfIn.decode(noise.decrypt(fromBase64Url(p.ciphertext)));
+          if (!full) return;
+          const msg = decodeRemoteMessage(full);
+          if (msg.type !== 'rpc.request') return;
+          const { method, params } = msg.payload;
+          if (method === 'harness.transport.describe') {
+            sendMsg(createRemoteMessage('rpc.response', {
+              requestId: msg.id,
+              result: { capabilities: ['harness.remote.v3', 'agent.backends.v1'] },
+            }));
+          } else if (method === 'harness.remote.stream.open') {
+            sendMsg(createRemoteMessage('rpc.response', { requestId: msg.id, result: { opened: true, streamId: params.streamId } }));
+            sendMsg(createRemoteMessage('event', {
+              event: 'harness.remote.frame',
+              data: { streamId: params.streamId, hasValue: true, value: { node: `peer-${label}` } },
+            }));
+          } else if (method === 'harness.remote.call' && params.endpoint === 'agentBackends/call') {
+            sendMsg(createRemoteMessage('rpc.response', { requestId: msg.id, result: batchResponse }));
+          }
+        }
+      });
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    undo(async () => {
+      for (const s of [...sockets]) s.close(1001, 'bye');
+      await new Promise(resolve => server.close(resolve));
+    });
+    const url = `http://127.0.0.1:${server.address().port}`;
+    const tunnel = new PeerHiveTunnel({
+      api: {
+        getDeviceDescriptor: async () => ({
+          deviceId: hostId, role: 'host', name: label, identityKey: hostPub, online: true,
+        }),
+        discoverHostGateway: async () => url,
+      },
+      clientIdentity,
+      getClientAccessToken: async () => 'tok-1',
+      hub,
+      hostId,
+      timeoutMs: 3000,
+    });
+    undo(() => tunnel.close());
+    const closeReason = new Promise(resolve => tunnel.once('close', resolve));
+    await tunnel.connect();
+    // Trigger outgoing Hive frame batch to the peer.
+    hub.node.subscribe(`peer-${label}/t/test`, {}, () => {});
+    assert.equal(await closeReason, 'frames-send-failed', `${label} must close tunnel instead of dropping frames`);
+  }
+});
+
+test('RemoteManager authGen ignores stale enrollments, cancels in-flight OAuth/pairing start, and surfaces post-approval OAuth errors', TIMEOUT, async t => {
+  const undo = cleanup(t);
+  const mockA = createMockRemoteServer({ account: 'alice@example.test', password: 'secret-password-99' });
+  const mockB = createMockRemoteServer({ account: 'bob@example.test', password: 'secret-password-99' });
+  await mockA.start();
+  await mockB.start();
+  undo(() => mockA.close());
+  undo(() => mockB.close());
+
+  // 1. Stale loginWithPassword enrollment ignored when setServer() switches servers mid-flight.
+  const regStarted = Promise.withResolvers();
+  const regRelease = Promise.withResolvers();
+  let holdRegister = false;
+  const fetch1 = async (input, init) => {
+    if (holdRegister && String(input).endsWith('/api/v1/devices/register')) {
+      holdRegister = false;
+      regStarted.resolve();
+      await regRelease.promise;
+    }
+    return fetch(input, init);
+  };
+  const root1 = mkdtempSync(join(tmpdir(), 'agent-remote-authgen-1-'));
+  undo(() => rmSync(root1, { recursive: true, force: true }));
+  const host1 = await startAgentHost({
+    dataRoot: root1,
+    gateway: { listen: { host: '127.0.0.1', discoveryPort: null } },
+    remote: { fetchImpl: fetch1, oauthPollMs: 25, pairingPollMs: 25 },
+  });
+  undo(() => host1.close());
+  await host1.remote.setServer(mockA.state.url);
+  holdRegister = true;
+  const staleLogin = host1.remote.loginWithPassword({ email: 'alice@example.test', password: 'secret-password-99' });
+  await regStarted.promise;
+  await host1.remote.setServer(mockB.state.url);
+  regRelease.resolve();
+  await staleLogin;
+  assert.equal(host1.remote.state().signedIn, false, 'stale password login must not commit after setServer');
+  assert.equal(host1.remote.state().serverUrl, mockB.state.url);
+
+  // 2. cancelOAuth() while startOAuthQr is in-flight prevents zombie oauth state.
+  const oauthStartHit = Promise.withResolvers();
+  const oauthStartRelease = Promise.withResolvers();
+  let holdOAuthStart = false;
+  const pairStartHit = Promise.withResolvers();
+  const pairStartRelease = Promise.withResolvers();
+  let holdPairStart = false;
+  let failNextRegister = false;
+  const fetch2 = async (input, init) => {
+    const u = String(input);
+    if (holdOAuthStart && u.includes('/api/v1/auth/oauth/qr/start')) {
+      holdOAuthStart = false;
+      oauthStartHit.resolve();
+      await oauthStartRelease.promise;
+    }
+    if (holdPairStart && u.endsWith('/api/v1/device-pairing/sessions')) {
+      holdPairStart = false;
+      pairStartHit.resolve();
+      await pairStartRelease.promise;
+    }
+    if (failNextRegister && u.endsWith('/api/v1/devices/register')) {
+      failNextRegister = false;
+      return new Response(JSON.stringify({ error: { code: 'DEVICE_LIMIT_REACHED', message: 'too many devices', retryable: false } }), {
+        status: 403, headers: { 'content-type': 'application/json' },
+      });
+    }
+    return fetch(input, init);
+  };
+  const root2 = mkdtempSync(join(tmpdir(), 'agent-remote-authgen-2-'));
+  undo(() => rmSync(root2, { recursive: true, force: true }));
+  const host2 = await startAgentHost({
+    dataRoot: root2,
+    gateway: { listen: { host: '127.0.0.1', discoveryPort: null } },
+    remote: { fetchImpl: fetch2, oauthPollMs: 25, pairingPollMs: 25 },
+  });
+  undo(() => host2.close());
+  await host2.remote.setServer(mockA.state.url);
+
+  holdOAuthStart = true;
+  const startingOAuth = host2.remote.startOAuth({ providerId: 'github' });
+  await oauthStartHit.promise;
+  host2.remote.cancelOAuth();
+  oauthStartRelease.resolve();
+  await startingOAuth;
+  assert.equal(host2.remote.state().oauth, null, 'cancelOAuth during in-flight start must leave oauth null');
+
+  // 3. cancelPairing() while createPairingSession is in-flight prevents zombie pairing state & cancels server session.
+  holdPairStart = true;
+  const startingPair = host2.remote.startPairing();
+  await pairStartHit.promise;
+  await host2.remote.cancelPairing();
+  pairStartRelease.resolve();
+  await startingPair;
+  assert.equal(host2.remote.state().pairing, null, 'cancelPairing during in-flight start must leave pairing null');
+  await until(() => [...mockA.state.pairingSessions.values()].every(s => s.state === 'cancelled'));
+
+  // 4. OAuth post-approval enrollment error still sets error and emits 'change' after oauth is cleared.
+  let changes = 0;
+  host2.remote.on('change', () => { changes++; });
+  const oauthStarted = await host2.remote.startOAuth({ providerId: 'github' });
+  assert.ok(oauthStarted.oauth?.loginUrl);
+  const qrId = oauthStarted.oauth.loginUrl.split('/').pop();
+  failNextRegister = true;
+  const changesBefore = changes;
+  mockA.state.approveQr(qrId);
+  await until(() => host2.remote.state().error === 'DEVICE_LIMIT_REACHED');
+  assert.equal(host2.remote.state().oauth, null);
+  assert.equal(host2.remote.state().signedIn, false);
+  assert.ok(changes > changesBefore, 'must emit change when post-approval OAuth enrollment fails');
+});

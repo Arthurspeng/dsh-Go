@@ -622,15 +622,32 @@ export class PeerHiveTunnel extends EventEmitter {
     this.#outgoingFrames.push(frame);
     if (this.#pumpingFrames) return;
     this.#pumpingFrames = true;
+    const hasError = err => err != null
+      && (typeof err === 'string' ? err.length > 0 : typeof err === 'object' ? Object.keys(err).length > 0 : Boolean(err));
     void (async () => {
       try {
         while (!this.#closed && this.#outgoingFrames.length > 0) {
           const batch = this.#outgoingFrames;
           this.#outgoingFrames = [];
-          await this.#rpcCall('harness.remote.call', {
+          const res = await this.#rpcCall('harness.remote.call', {
             endpoint: 'agentBackends/call',
             payload: { args: { request: { op: 'frames', node: this.#hub.node.id, frames: batch } } },
           }, 30_000);
+          if (!res || typeof res !== 'object' || res.ok === false || hasError(res.error)) {
+            const err = res?.error;
+            throw new RemoteApiError(
+              (typeof err === 'object' && err?.code) || 'RPC_ERROR',
+              (typeof err === 'object' ? err?.message : String(err || '')) || 'Remote Hive call failed.',
+            );
+          }
+          const inner = res.value;
+          if (inner && typeof inner === 'object' && (inner.ok === false || hasError(inner.error))) {
+            const err = inner.error;
+            throw new RemoteApiError(
+              (typeof err === 'object' && err?.code) || 'RPC_ERROR',
+              (typeof err === 'object' ? err?.message : String(err || '')) || 'Remote Hive frame batch failed.',
+            );
+          }
         }
       } catch (err) {
         this.#logger?.debug?.(`remote peer hive send failed (${this.#hostId}): ${err?.message ?? err}`);

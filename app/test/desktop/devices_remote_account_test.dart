@@ -593,4 +593,59 @@ void main() {
     expect(find.byKey(const ValueKey('devices-remote-pair-start')), findsNothing);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('changing server URL clears pending 2FA challenge via Apply and external account update', (tester) async {
+    useDesktop(tester, const Size(1100, 920));
+    mockClipboard(tester);
+    final fake = _RemoteFakeComputer(
+      ThisComputer(
+        phase: ThisComputerPhase.ready,
+        gateway: sampleGateway(pairing: samplePairing()),
+        remoteAccount: const RemoteAccountState(serverUrl: 'https://self-a.example.com', signedIn: false),
+      ),
+      providersResult: (providers: const [], supportsPairing: false),
+      onPasswordLogin: (email, password, {serverUrl}) async => const RemotePasswordNeeds2fa(
+        'tok-2fa-server-a',
+        '请输入 Server A 验证码',
+      ),
+    );
+
+    await tester.pumpWidget(_harness(fake));
+    await _settle(tester);
+
+    await tester.ensureVisible(find.byKey(const ValueKey('devices-remote-expand')));
+    await tester.tap(find.byKey(const ValueKey('devices-remote-expand')));
+    await _settle(tester);
+
+    // Trigger 2FA challenge on Server A and type partial code.
+    await tester.enterText(find.byKey(const ValueKey('devices-remote-email-input')), 'alice@example.com');
+    await tester.enterText(find.byKey(const ValueKey('devices-remote-password-input')), 'secret-pw');
+    await tester.ensureVisible(find.byKey(const ValueKey('devices-remote-password-submit')));
+    await tester.tap(find.byKey(const ValueKey('devices-remote-password-submit')));
+    await _settle(tester);
+    expect(find.byKey(const ValueKey('devices-remote-2fa-input')), findsOneWidget);
+    expect(find.text('请输入 Server A 验证码'), findsOneWidget);
+    await tester.enterText(find.byKey(const ValueKey('devices-remote-2fa-input')), '123');
+    await _settle(tester);
+
+    // 1. Applying a new server clears the pending 2FA challenge & input.
+    await tester.enterText(find.byKey(const ValueKey('devices-remote-server-input')), 'https://self-b.example.com');
+    await tester.ensureVisible(find.byKey(const ValueKey('devices-remote-server-apply')));
+    await tester.tap(find.byKey(const ValueKey('devices-remote-server-apply')));
+    await _settle(tester);
+    expect(find.byKey(const ValueKey('devices-remote-2fa-input')), findsNothing);
+    expect(find.text('请输入 Server A 验证码'), findsNothing);
+
+    // 2. External account.serverUrl update (didUpdateWidget) also clears pending 2FA challenge.
+    await tester.enterText(find.byKey(const ValueKey('devices-remote-password-input')), 'secret-pw');
+    await tester.ensureVisible(find.byKey(const ValueKey('devices-remote-password-submit')));
+    await tester.tap(find.byKey(const ValueKey('devices-remote-password-submit')));
+    await _settle(tester);
+    expect(find.byKey(const ValueKey('devices-remote-2fa-input')), findsOneWidget);
+
+    fake.setRemoteAccount(const RemoteAccountState(serverUrl: 'https://self-c.example.com', signedIn: false));
+    await _settle(tester);
+    expect(find.byKey(const ValueKey('devices-remote-2fa-input')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 }

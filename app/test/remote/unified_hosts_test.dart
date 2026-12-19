@@ -768,6 +768,48 @@ void main() {
       expect(relay.closedClients, isNot(contains(clientB)));
       expect(linkB.currentClient, same(clientB));
     });
+
+    test('closing an unopened or failed RelayHostLink never tears down a healthy concurrent link to the same host', () async {
+      final relay = _MultiHostFakeRelay(
+        user: sampleRelayUser,
+        hosts: const [RelayHost(id: 'host-a', name: 'Host A', online: true)],
+      );
+      final liveLink = RelayHostLink(
+        backend: relay,
+        hostId: 'host-a',
+        resolveHost: () async => relay.hosts[0],
+        backoff: Backoff(maxAttempts: 0),
+      );
+      addTearDown(liveLink.close);
+
+      final liveClient = await liveLink.open();
+      expect(liveLink.currentClient, same(liveClient));
+
+      // 1. An unopened link closed later must not call disconnectHost.
+      final unopened = RelayHostLink(
+        backend: relay,
+        hostId: 'host-a',
+        resolveHost: () async => relay.hosts[0],
+        backoff: Backoff(maxAttempts: 0),
+      );
+      await unopened.close();
+      expect(relay.disconnectedHosts, isEmpty);
+      expect(relay.closedClients, isEmpty);
+      expect(liveLink.currentClient, same(liveClient));
+
+      // 2. A link whose open() failed (with _client == null) must not tear down liveLink on close().
+      final failedLink = RelayHostLink(
+        backend: relay,
+        hostId: 'host-a',
+        resolveHost: () async => const RelayHost(id: 'host-a', name: 'Host A', online: false),
+        backoff: Backoff(maxAttempts: 0),
+      );
+      await expectLater(failedLink.open(), throwsA(isA<HostLinkError>()));
+      await failedLink.close();
+      expect(relay.disconnectedHosts, isEmpty);
+      expect(relay.closedClients, isEmpty);
+      expect(liveLink.currentClient, same(liveClient));
+    });
   });
 
   group('Multi-host concurrent Remote Hive sources', () {

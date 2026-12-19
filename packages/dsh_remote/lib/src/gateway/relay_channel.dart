@@ -111,11 +111,14 @@ Uri _relayDialUri(String canonicalRelayUrl, String keyHash) {
   );
 }
 
+// Isolate untrusted blind-relay errors so a relay can never spoof authenticated Host
+// refusal codes (`unknown`, `expired`, `version`) before the Noise handshake finishes.
 String _mapRelayErrorCode(String? code) => switch (code) {
-  'host-offline' || 'timeout' || null || '' => 'unreachable',
-  'unauthorized' => 'relay-auth',
-  'busy' => 'busy',
-  final other => other,
+  'host-offline' || 'offline' || 'unreachable' || 'timeout' || null || '' => 'unreachable',
+  'unauthorized' || 'relay-auth' => 'relay-auth',
+  'busy' || 'rate-limit' => 'busy',
+  'bad-request' => 'relay-error',
+  _ => 'relay-error',
 };
 
 /// Paired binary WebSocket stream for `dsh-go-relay/1` after receiving `ready`.

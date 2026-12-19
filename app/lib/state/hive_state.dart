@@ -165,7 +165,9 @@ final _hiveSshAgentHostIdsProvider = FutureProvider.autoDispose<List<String>>((r
     final id = parts[0];
     final joinedPinned = parts.length > 1 && parts[1] == '1';
     final pref = prefs?.getBool('agent_host.on.$id');
-    if (joinedPinned || pref == true || (pref == null && observed.contains(id))) {
+    // On desktop, SshHostConfig.joinHive is the explicit Hive toggle so leaving Hive
+    // removes the host even if agent_host.on.<id> was previously true or observed.
+    if (joinedPinned || (!isDesktop && (pref == true || (pref == null && observed.contains(id))))) {
       enabled.add(id);
     }
   }

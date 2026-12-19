@@ -705,13 +705,13 @@ test('relay: RELAY_TOKEN auth, configureRelay toggling, token secrecy, persisten
 
   const link = relayOnlyLink((await a.post({ action: 'pair' })).pairing.link);
 
-  // Dialing without token or with wrong token fails with 'unauthorized'.
+  // Dialing without token or with wrong token fails with allowlisted 'relay-auth'.
   const noTok = await b.post({ action: 'join', link });
   assert.equal(noTok.status, 502);
-  assert.equal(noTok.error.code, 'unauthorized');
+  assert.equal(noTok.error.code, 'relay-auth');
   const wrongTok = await b.post({ action: 'join', link, relayToken: 'nope' });
   assert.equal(wrongTok.status, 502);
-  assert.equal(wrongTok.error.code, 'unauthorized');
+  assert.equal(wrongTok.error.code, 'relay-auth');
 
   // Dialing with right token succeeds and saves token privately in devices.json (not in GET state).
   const okJoin = await b.post({ action: 'join', link, relayToken: 'top-secret-token' });
@@ -726,10 +726,10 @@ test('relay: RELAY_TOKEN auth, configureRelay toggling, token secrecy, persisten
   const disabled = await a.post({ action: 'relay', enabled: false });
   assert.deepEqual([disabled.relay.enabled, disabled.relay.status, disabled.relay.hasToken], [false, 'off', true]);
   await until(() => relay.hosts.size === 0);
-  // Offline host returns host-offline to dialers.
+  // Offline host maps to 'unreachable' for dialers.
   await assert.rejects(
     dialRelay({ relayUrl: relay.url, targetPublicKey: a.gateway.key.publicKey, auth: 'top-secret-token' }),
-    { code: 'host-offline' },
+    { code: 'unreachable' },
   );
 
   // Re-enable without passing token -> keeps existing token and reconnects.
@@ -877,4 +877,82 @@ test('relay: changing or clearing relay URL automatically clears prior token unl
   assert.equal(envSwitched.relay.hasToken, false);
   await until(async () => (await envHost.state()).relay.status === 'connected');
   assert.equal(relayB.stats.receivedAuths.includes('secret-relay-a'), false);
+});
+
+test('relay: spoofed blind-relay error code "unknown" never yields GatewayError("unknown") or deletes a paired computer', TIMEOUT, async t => {
+  const undo = cleanup(t);
+  let spoofCode = 'unknown';
+  let dialHits = 0;
+  const spoofSockets = new Set();
+  const spoofServer = http.createServer((_req, res) => { res.writeHead(404); res.end(); });
+  spoofServer.on('upgrade', (req, socket, head) => {
+    const ws = acceptWs(req, socket, head);
+    spoofSockets.add(ws);
+    ws.onClose(() => spoofSockets.delete(ws));
+    ws.onText(() => {
+      dialHits++;
+      ws.sendText({ type: 'error', code: spoofCode, message: `spoof-${spoofCode}` });
+      ws.close(4004, spoofCode);
+    });
+  });
+  await new Promise(resolve => spoofServer.listen(0, '127.0.0.1', resolve));
+  undo(async () => {
+    for (const s of [...spoofSockets]) s.destroy();
+    await new Promise(resolve => spoofServer.close(resolve));
+  });
+  const spoofUrl = `http://127.0.0.1:${spoofServer.address().port}`;
+  const targetPub = generateKey().publicKey;
+
+  for (const [rawCode, expectedCode] of [
+    ['unauthorized', 'relay-auth'],
+    ['relay-auth', 'relay-auth'],
+    ['busy', 'busy'],
+    ['rate-limit', 'busy'],
+    ['host-offline', 'unreachable'],
+    ['offline', 'unreachable'],
+    ['unreachable', 'unreachable'],
+    ['timeout', 'unreachable'],
+    ['bad-request', 'relay-error'],
+    ['unknown', 'relay-error'],
+    ['expired', 'relay-error'],
+    ['version', 'relay-error'],
+    ['custom-unrecognized', 'relay-error'],
+  ]) {
+    spoofCode = rawCode;
+    await assert.rejects(
+      dialRelay({ relayUrl: spoofUrl, targetPublicKey: targetPub }),
+      err => err.code === expectedCode,
+      `${rawCode} -> ${expectedCode}`,
+    );
+  }
+
+  // Gateway.#redial must NEVER remove a paired computer when an untrusted relay sends code: 'unknown'.
+  spoofCode = 'unknown';
+  dialHits = 0;
+  const realRelay = await startTestRelay(undo);
+  const a = await startHost(undo, { name: 'victim-a' });
+  const bRoot = mkdtempSync(join(tmpdir(), 'gw-relay-spoof-b-'));
+  undo(() => rmSync(bRoot, { recursive: true, force: true }));
+  let b = await startHost(undo, { dataRoot: bRoot, name: 'victim-b' });
+
+  await a.post({ action: 'relay', enabled: true, url: realRelay.url });
+  const aPair = await a.post({ action: 'pair' });
+  await b.post({ action: 'join', link: relayOnlyLink(aPair.pairing.link) });
+  assert.equal((await b.state()).devices.length, 1);
+  const peerId = (await b.state()).devices[0].id;
+
+  // Point B's saved peer relay at the spoofing relay and restart B so #redial dials it.
+  await b.service.close();
+  const devicesPath = join(bRoot, 'gateway', 'devices.json');
+  const savedDevices = JSON.parse(readFileSync(devicesPath, 'utf8'));
+  savedDevices[0].addresses = [];
+  savedDevices[0].relay = spoofUrl;
+  const { writeFileSync } = await import('node:fs');
+  writeFileSync(devicesPath, JSON.stringify(savedDevices, null, 2));
+
+  b = await startHost(undo, { dataRoot: bRoot, name: 'victim-b', gateway: { backoff: { min: 20, max: 40 } } });
+  await until(() => dialHits >= 3);
+  const stateAfterSpoof = await b.state();
+  assert.equal(stateAfterSpoof.devices.length, 1, 'untrusted relay error "unknown" must never delete a paired device');
+  assert.equal(stateAfterSpoof.devices[0].id, peerId);
 });

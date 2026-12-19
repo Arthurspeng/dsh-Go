@@ -709,6 +709,22 @@ test('p2p mock-RTC: relay upgrades to p2p seamlessly, replaces relay without red
     hello: { name: 'Phone', platform: 'android' },
   });
   undo(() => p2pDial.wire.close());
+  assert.equal(p2pDial.reply.iceServers, undefined, 'p2p handshake must not bloat reply with iceServers');
+
+  // Direct LAN handshake also omits iceServers even though host has relay TURN + env STUN configured.
+  const lanPair = await a.post({ action: 'pair' });
+  const lanParsed = parseLink(lanPair.pairing.link);
+  const lanDial = await dialGateway({
+    addresses: lanParsed.addresses,
+    hostKey: Buffer.from(lanParsed.publicKey, 'base64url'),
+    identity: generateKey(),
+    rtcFactory: net.factory,
+    hello: { name: 'LanPhone', platform: 'android', pair: lanParsed.secret },
+  });
+  undo(() => lanDial.wire.close());
+  assert.equal(lanDial.path, 'lan');
+  assert.deepEqual(lanDial.reply.caps, ['p2p']);
+  assert.equal(lanDial.reply.iceServers, undefined, 'LAN handshake must omit iceServers');
 
   // Host promotes Phone to path: 'p2p' and closes Phone's old relay wire.
   await until(async () => (await a.state()).devices.find(d => d.id === phoneId)?.path === 'p2p');
@@ -945,4 +961,38 @@ test('p2p real werift loopback: two Gateways upgrade relay -> p2p over real ICE+
   assert.deepEqual(fromB, ['pure-p2p-reply']);
   assert.equal((await a.state()).devices[0].path, 'p2p');
   assert.equal((await b.state()).devices[0].path, 'p2p');
+});
+
+test('p2p initiateP2pUpgrade: pc.createDataChannel() failure settles cleanly and closes pc without unhandledRejection', TIMEOUT, async t => {
+  const undo = cleanup(t);
+  const unhandled = [];
+  const onUnhandled = err => unhandled.push(err);
+  process.on('unhandledRejection', onUnhandled);
+  undo(() => process.off('unhandledRejection', onUnhandled));
+
+  const { PassThrough } = await import('node:stream');
+  const stream = new PassThrough();
+  const sent = [];
+  stream.on('data', chunk => sent.push(chunk.toString('utf8')));
+  const fakeWire = { closed: false, open: () => stream };
+
+  let pcClosed = false;
+  const throwingFactory = () => ({
+    createDataChannel() { throw new Error('dc creation failed'); },
+    close() { pcClosed = true; },
+  });
+
+  const startedAt = Date.now();
+  const duplex = await initiateP2pUpgrade({
+    wire: fakeWire,
+    rtcFactory: throwingFactory,
+    timeoutMs: 5000,
+  });
+  await sleep(30);
+
+  assert.equal(duplex, null);
+  assert.equal(pcClosed, true, 'peer connection must be torn down when createDataChannel throws');
+  assert.ok(Date.now() - startedAt < 2000, 'must settle immediately instead of waiting for timeout');
+  assert.match(sent.join(''), /"reason":"offer-failed"/);
+  assert.deepEqual(unhandled, [], `unexpected unhandled rejections: ${unhandled.map(e => e?.message ?? e)}`);
 });

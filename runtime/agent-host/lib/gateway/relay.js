@@ -149,6 +149,30 @@ function closeCodeToError(code) {
   return null;
 }
 
+// Isolate untrusted blind-relay dial errors so a relay can never spoof authenticated
+// Host refusal codes (`unknown`, `expired`, `version`) before the Noise handshake completes.
+function mapRelayDialErrorCode(code) {
+  switch (code) {
+    case 'unauthorized':
+    case 'relay-auth':
+      return 'relay-auth';
+    case 'busy':
+    case 'rate-limit':
+      return 'busy';
+    case 'host-offline':
+    case 'offline':
+    case 'unreachable':
+    case 'timeout':
+    case null:
+    case undefined:
+    case '':
+      return 'unreachable';
+    case 'bad-request':
+    default:
+      return 'relay-error';
+  }
+}
+
 function safeClose(ws, code = 1000) {
   try {
     if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) ws.close(code);
@@ -590,8 +614,10 @@ export function dialRelay({ relayUrl, targetPublicKey, auth, timeoutMs = 15_000 
         return resolve(duplex);
       }
       if (msg?.type === 'error') {
-        const code = typeof msg.code === 'string' && msg.code ? msg.code : 'relay-error';
-        protocolError = new RelayError(code, typeof msg.message === 'string' && msg.message ? msg.message : code);
+        const rawCode = typeof msg.code === 'string' ? msg.code : '';
+        const code = mapRelayDialErrorCode(rawCode);
+        const message = typeof msg.message === 'string' && msg.message ? msg.message : (rawCode || code);
+        protocolError = new RelayError(code, message);
         return fail(protocolError);
       }
       fail(new RelayError('protocol-error', 'unexpected relay message'));
@@ -603,7 +629,8 @@ export function dialRelay({ relayUrl, targetPublicKey, auth, timeoutMs = 15_000 
 
     const onClose = event => {
       if (settled) return;
-      const code = protocolError?.code ?? closeCodeToError(event.code) ?? 'unreachable';
+      const closeErr = closeCodeToError(event.code);
+      const code = protocolError?.code ?? (closeErr ? mapRelayDialErrorCode(closeErr) : 'unreachable');
       fail(protocolError ?? new RelayError(code, event.reason || code));
     };
 

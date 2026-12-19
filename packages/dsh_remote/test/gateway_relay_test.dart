@@ -354,10 +354,18 @@ void main() {
 
       for (final (serverCode, expectedCode) in [
         ('host-offline', 'unreachable'),
+        ('offline', 'unreachable'),
+        ('unreachable', 'unreachable'),
         ('unauthorized', 'relay-auth'),
+        ('relay-auth', 'relay-auth'),
         ('busy', 'busy'),
+        ('rate-limit', 'busy'),
         ('timeout', 'unreachable'),
-        ('invalid-target', 'invalid-target'),
+        ('bad-request', 'relay-error'),
+        ('invalid-target', 'relay-error'),
+        ('unknown', 'relay-error'),
+        ('expired', 'relay-error'),
+        ('version', 'relay-error'),
       ]) {
         relay
           ..errorCode = serverCode
@@ -866,6 +874,58 @@ void main() {
       await stream.write(utf8.encode('single-winner'));
       expect(utf8.decode((await host.nextData(stream: 1)).content), 'single-winner');
       await session.close();
+    });
+
+    test('spoofed relay error code "unknown" never produces GatewayException("unknown") or aborts LAN race', () async {
+      final relay = await _LoopbackRelay.start();
+      addTearDown(relay.close);
+      relay
+        ..errorCode = 'unknown'
+        ..errorMessage = 'spoofed unknown';
+
+      final identity = GatewayIdentity.generate();
+      final host = GatewayPeer(knownDevices: {identity.publicKey});
+      GatewayPath? usedPath;
+
+      // During a LAN+Relay race, spoofed "unknown" from the untrusted relay must not abort LAN.
+      final racingDialer = GatewayDialer(
+        identity: identity,
+        name: 'Phone',
+        platform: 'android',
+        lanHeadStart: const Duration(milliseconds: 20),
+        connector: (_, _, _) async {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          final (mine, theirs) = memoryChannels();
+          host.attach(theirs);
+          return mine;
+        },
+        finder: (_) async => const [],
+      );
+      final session = await racingDialer.dial(
+        GatewayTarget(
+          key: host.keys.publicKeyBase64Url,
+          addresses: const ['10.0.0.5:47116'],
+          relay: relay.url,
+        ),
+        onPath: (p) => usedPath = p,
+      );
+      expect(usedPath, GatewayPath.lan);
+      await session.close();
+
+      // Even on relay-only dial, spoofed "unknown" must never surface as GatewayException('unknown').
+      final relayOnlyDialer = GatewayDialer(
+        identity: identity,
+        name: 'Phone',
+        platform: 'android',
+        connector: (_, _, _) async => throw const SocketException('refused'),
+        finder: (_) async => const [],
+      );
+      await expectLater(
+        relayOnlyDialer.dial(
+          GatewayTarget(key: host.keys.publicKeyBase64Url, relay: relay.url),
+        ),
+        throwsA(isA<GatewayException>().having((e) => e.code, 'code', isNot('unknown'))),
+      );
     });
   });
 }
