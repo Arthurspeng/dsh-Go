@@ -38983,6 +38983,9 @@ class L10nEn extends L10n {
   String get webOpenInBrowser => 'Open in browser';
 
   @override
+  String get webDesktopInBrowser => 'The desktop app opens DSH Web in your system browser.';
+
+  @override
   String get webBrowserUnavailable => 'Can’t open in browser';
 
   @override

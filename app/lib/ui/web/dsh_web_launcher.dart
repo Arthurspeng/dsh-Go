@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:dsh_remote/dsh_remote.dart' show RemoteHostSession, RemoteTunnelCarrier;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
+import '../../desktop/platform.dart' show isDesktop;
 import '../../remote/ssh/ssh_link.dart';
 import '../../state/android_features.dart';
 import '../../state/connection_state.dart';
@@ -13,6 +16,7 @@ import '../../state/remote_web_state.dart';
 import '../../state/settings_state.dart';
 import '../../state/ui_mode_state.dart';
 import '../remote/remote_web/remote_web_page.dart';
+import 'desktop_web_home.dart';
 import 'local_web_screen.dart';
 import 'web_target.dart';
 import 'web_view_page.dart';
@@ -26,6 +30,12 @@ sealed class DshWebAccess {
 /// stopped engine itself).
 final class LocalDshWeb extends DshWebAccess {
   const LocalDshWeb();
+}
+
+/// 桌面上的本机: its managed `dsh web` opens in the system browser, since
+/// the desktop build has no embedded WebView.
+final class DesktopDshWeb extends DshWebAccess {
+  const DesktopDshWeb();
 }
 
 /// An SSH host: the remote `dsh web` through the app's local forward.
@@ -61,6 +71,7 @@ final dshWebAccessProvider = Provider.autoDispose<DshWebAccess>((ref) {
     case HostKind.local:
       return const LocalDshWeb();
     case HostKind.computer:
+      if (host.isThisComputer && isDesktop) return const DesktopDshWeb();
       return NoDshWeb(appL10n.webConnectHostFirst(ref.watch(hostNameProvider(host)) ?? appL10n.commonRemoteHost));
     case HostKind.relay:
       final os = ref.watch(operatingSystemProvider);
@@ -125,6 +136,9 @@ void openDshWeb(BuildContext context, WidgetRef ref, {DshWebTarget target = cons
   switch (ref.read(dshWebAccessProvider)) {
     case LocalDshWeb():
       page = LocalWebScreen(target: target);
+    case DesktopDshWeb():
+      unawaited(openDesktopDshWeb(context, ref));
+      return;
     case SshDshWeb(:final url, :final hostName):
       page = WebViewPage(
         url: url,

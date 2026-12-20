@@ -40960,6 +40960,9 @@ class L10nRu extends L10n {
   String get webOpenInBrowser => 'Открыть в браузере';
 
   @override
+  String get webDesktopInBrowser => 'Настольное приложение открывает DSH Web в системном браузере по умолчанию.';
+
+  @override
   String get webBrowserUnavailable => 'Нельзя открыть в браузере';
 
   @override

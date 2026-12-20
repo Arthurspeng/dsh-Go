@@ -27,6 +27,7 @@
   "webChatsWorkspaces": "チャットとワークスペース",
   "webRefresh": "更新",
   "webOpenInBrowser": "ブラウザで開く",
+  "webDesktopInBrowser": "デスクトップ版は、システムの既定のブラウザーで DSH Web を開きます。",
   "webBrowserUnavailable": "ブラウザでは開けません",
   "webReopen": "開き直す",
   "webPageNotOpened": "ページを開けませんでした",

@@ -27,6 +27,7 @@
   "webChatsWorkspaces": "对话与工作区",
   "webRefresh": "刷新",
   "webOpenInBrowser": "在浏览器打开",
+  "webDesktopInBrowser": "桌面版会在系统默认浏览器中打开 DSH 网页版。",
   "webBrowserUnavailable": "不能在浏览器打开",
   "webReopen": "重新打开",
   "webPageNotOpened": "页面没有打开",

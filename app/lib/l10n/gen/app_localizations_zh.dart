@@ -37143,6 +37143,9 @@ class L10nZh extends L10n {
   String get webOpenInBrowser => '在浏览器打开';
 
   @override
+  String get webDesktopInBrowser => '桌面版会在系统默认浏览器中打开 DSH 网页版。';
+
+  @override
   String get webBrowserUnavailable => '不能在浏览器打开';
 
   @override

@@ -37257,6 +37257,9 @@ class L10nJa extends L10n {
   String get webOpenInBrowser => 'ブラウザで開く';
 
   @override
+  String get webDesktopInBrowser => 'デスクトップ版は、システムの既定のブラウザーで DSH Web を開きます。';
+
+  @override
   String get webBrowserUnavailable => 'ブラウザでは開けません';
 
   @override

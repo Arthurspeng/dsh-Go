@@ -67471,6 +67471,12 @@ abstract class L10n {
   /// **'在浏览器打开'**
   String get webOpenInBrowser;
 
+  /// No description provided for @webDesktopInBrowser.
+  ///
+  /// In zh, this message translates to:
+  /// **'桌面版会在系统默认浏览器中打开 DSH 网页版。'**
+  String get webDesktopInBrowser;
+
   /// No description provided for @webBrowserUnavailable.
   ///
   /// In zh, this message translates to:

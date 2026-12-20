@@ -11223,6 +11223,7 @@
   "webChatsWorkspaces": "채팅 및 워크스페이스",
   "webRefresh": "새로고침",
   "webOpenInBrowser": "브라우저에서 열기",
+  "webDesktopInBrowser": "데스크톱 앱은 시스템 기본 브라우저에서 DSH Web을 열어요.",
   "webBrowserUnavailable": "브라우저에서 열 수 없어요",
   "webReopen": "다시 열기",
   "webPageNotOpened": "페이지를 열지 못했어요",

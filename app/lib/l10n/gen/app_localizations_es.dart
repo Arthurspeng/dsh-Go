@@ -39650,6 +39650,9 @@ class L10nEs extends L10n {
   String get webOpenInBrowser => 'Abrir en el navegador';
 
   @override
+  String get webDesktopInBrowser => 'La app de escritorio abre DSH Web en el navegador del sistema.';
+
+  @override
   String get webBrowserUnavailable => 'No se puede abrir en el navegador';
 
   @override

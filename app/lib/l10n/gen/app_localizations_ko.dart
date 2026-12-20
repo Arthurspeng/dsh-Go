@@ -37314,6 +37314,9 @@ class L10nKo extends L10n {
   String get webOpenInBrowser => '브라우저에서 열기';
 
   @override
+  String get webDesktopInBrowser => '데스크톱 앱은 시스템 기본 브라우저에서 DSH Web을 열어요.';
+
+  @override
   String get webBrowserUnavailable => '브라우저에서 열 수 없어요';
 
   @override

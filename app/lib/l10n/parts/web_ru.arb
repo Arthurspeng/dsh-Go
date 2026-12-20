@@ -27,6 +27,7 @@
   "webChatsWorkspaces": "Чаты и рабочие области",
   "webRefresh": "Обновить",
   "webOpenInBrowser": "Открыть в браузере",
+  "webDesktopInBrowser": "Настольное приложение открывает DSH Web в системном браузере по умолчанию.",
   "webBrowserUnavailable": "Нельзя открыть в браузере",
   "webReopen": "Открыть снова",
   "webPageNotOpened": "Страница не открылась",

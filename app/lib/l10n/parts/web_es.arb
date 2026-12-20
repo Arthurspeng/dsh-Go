@@ -27,6 +27,7 @@
   "webChatsWorkspaces": "Chats y espacios de trabajo",
   "webRefresh": "Actualizar",
   "webOpenInBrowser": "Abrir en el navegador",
+  "webDesktopInBrowser": "La app de escritorio abre DSH Web en el navegador del sistema.",
   "webBrowserUnavailable": "No se puede abrir en el navegador",
   "webReopen": "Volver a abrir",
   "webPageNotOpened": "No se pudo abrir la página",

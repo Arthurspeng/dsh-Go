@@ -49,6 +49,7 @@ import '../pets/pet_settings_page.dart';
 import '../remote/remote_web/remote_web_page.dart';
 import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
+import 'desktop_web_home.dart';
 import 'dsh_web_launcher.dart';
 import 'local_web_screen.dart';
 import 'web_handle.dart';
@@ -186,6 +187,7 @@ class _WebHomeState extends ConsumerState<WebHome> {
     void onSession(String? id) => _onSession(link, id);
     final Widget page = switch (access) {
       LocalDshWeb() => LocalWebScreen(key: ObjectKey(link), handle: _handle, link: link, onSession: onSession),
+      DesktopDshWeb() => DesktopWebHome(key: ObjectKey(link), handle: _handle),
       SshDshWeb(:final url, :final hostName) => WebViewPage(
         // A new forward (reconnect) or layout switch: a new page.
         key: ValueKey((link, url, phoneLayout)),

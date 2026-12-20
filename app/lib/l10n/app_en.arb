@@ -11223,6 +11223,7 @@
   "webChatsWorkspaces": "Chats and workspaces",
   "webRefresh": "Refresh",
   "webOpenInBrowser": "Open in browser",
+  "webDesktopInBrowser": "The desktop app opens DSH Web in your system browser.",
   "webBrowserUnavailable": "Can’t open in browser",
   "webReopen": "Reopen",
   "webPageNotOpened": "Couldn’t open the page",
